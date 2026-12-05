@@ -1,12 +1,15 @@
 package app.aether.ui.lyrics
 
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -59,10 +62,8 @@ import app.aether.core.lyrics.LyricsLine
 import app.aether.ui.lyrics.line.LyricClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 
 private data class NeedleToken(
     val id: Int,
@@ -138,6 +139,46 @@ internal fun Verse(
         }
     }
 
+    // Heavy Lift & Slam Physics triggered each time activeIndex changes
+    val dropProgress = remember { Animatable(1f) }
+    val impactSquash = remember { Animatable(0f) }
+    val shockwaveAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(activeIndex) {
+        if (activeIndex >= 0 && !reduce) {
+            dropProgress.snapTo(0f)
+            impactSquash.snapTo(0f)
+            shockwaveAlpha.snapTo(0f)
+
+            // 1. Plush Muse drops down carrying the heavy word
+            dropProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing)
+            )
+
+            // 2. Heavy landing thud & shockwave ring on placement
+            launch {
+                shockwaveAlpha.snapTo(1f)
+                shockwaveAlpha.animateTo(0f, animationSpec = tween(durationMillis = 420))
+            }
+            impactSquash.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 65)
+            )
+            impactSquash.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        } else {
+            dropProgress.snapTo(1f)
+            impactSquash.snapTo(0f)
+            shockwaveAlpha.snapTo(0f)
+        }
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "needle_kinetic_glow")
     val glowPulse by infiniteTransition.animateFloat(
         initialValue = 0.74f,
@@ -149,39 +190,35 @@ internal fun Verse(
         label = "glowPulse",
     )
     val floatPulse by infiniteTransition.animateFloat(
-        initialValue = -3.0f,
-        targetValue = 3.0f,
+        initialValue = -2.0f,
+        targetValue = 2.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "floatPulse",
     )
-    val limbKick by infiniteTransition.animateFloat(
-        initialValue = -16f,
-        targetValue = 18f,
+    val effortShake by infiniteTransition.animateFloat(
+        initialValue = -1.8f,
+        targetValue = 1.8f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 170, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "limbKick",
+        label = "effortShake",
     )
 
-    // Full-body cute 3D Muse hops from left & right alternating to carry/deliver each word
     val isEvenWord = activeIndex % 2 == 0
     val targetMuseX = when {
         activeIndex < 0 -> 0f
-        isEvenWord -> -112f
-        else -> 112f
+        isEvenWord -> -54f
+        else -> 54f
     }
-    val targetMuseTilt = if (isEvenWord) 11f else -11f
-
-    val museSpring = Motion.fluid(0.40f, 0.50f, 0.001f)
-    val animMuseX by animateFloatAsState(targetMuseX, museSpring, label = "museX")
-    val animMuseTilt by animateFloatAsState(if (reduce) 0f else targetMuseTilt, museSpring, label = "museTilt")
-
-    // Arc hop height as the Muse darts across between left and right
-    val hopArc = (1f - (abs(animMuseX) / 112f).coerceIn(0f, 1f)) * 28f
+    val animMuseX by animateFloatAsState(
+        targetValue = targetMuseX,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        label = "museX"
+    )
 
     val density = LocalDensity.current.density
 
@@ -192,6 +229,52 @@ internal fun Verse(
         if (tokens.isNotEmpty() && activeIndex >= 0) {
             val startIdx = (activeIndex - 1).coerceAtLeast(0)
             val endIdx = (activeIndex + 3).coerceAtMost(tokens.lastIndex)
+
+            // Impact shockwave ring under the newly placed heavy word
+            if (!reduce && shockwaveAlpha.value > 0.01f) {
+                val ringRadius = (48f + (1f - shockwaveAlpha.value) * 145f) * density
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { translationY = -126f * density }
+                ) {
+                    val center = Offset(size.width * 0.5f, size.height)
+                    drawOval(
+                        color = Color.White.copy(alpha = 0.45f * shockwaveAlpha.value),
+                        topLeft = Offset(center.x - ringRadius, center.y - ringRadius * 0.24f),
+                        size = Size(ringRadius * 2f, ringRadius * 0.48f),
+                        style = Stroke(width = 3.dp.toPx() * shockwaveAlpha.value)
+                    )
+                }
+            }
+
+            // BIG Plush Hooded Muse Mascot standing behind & slamming each heavy word into place
+            if (!reduce) {
+                val isCarrying = dropProgress.value < 0.98f
+                val shakeX = if (isCarrying && playing) effortShake else 0f
+                val dropHeightY = (1f - dropProgress.value) * -175f
+                val squatOffsetY = impactSquash.value * 20f
+                val hoverY = if (!isCarrying && playing) floatPulse * 2.2f else 0f
+
+                val museSquashX = 1f + impactSquash.value * 0.18f
+                val museSquashY = 1f - impactSquash.value * 0.24f
+
+                BigPlushMusePlacer(
+                    glowPulse = glowPulse,
+                    isCarrying = isCarrying,
+                    impactSquash = impactSquash.value,
+                    leanRight = isEvenWord,
+                    modifier = Modifier
+                        .size(148.dp)
+                        .graphicsLayer {
+                            translationX = (animMuseX + shakeX) * density
+                            translationY = (-196f + dropHeightY + squatOffsetY + hoverY) * density
+                            scaleX = museSquashX
+                            scaleY = museSquashY
+                            rotationZ = if (isCarrying) (if (isEvenWord) 9f else -9f) else (if (isEvenWord) 3f else -3f)
+                        },
+                )
+            }
 
             for (index in startIdx..endIdx) {
                 val token = tokens[index]
@@ -238,7 +321,7 @@ internal fun Verse(
                     else -> 25f
                 }
 
-                val popSpringSpec = Motion.fluid(SettleS, 0.56f, 0.001f)
+                val popSpringSpec = Motion.fluid(SettleS, 0.58f, 0.001f)
                 val smoothSpec = Motion.fluid(SettleS, 0.78f, 0.001f)
 
                 val animScale by animateFloatAsState(targetScale, popSpringSpec, label = "needleScale_${token.id}")
@@ -250,6 +333,22 @@ internal fun Verse(
                 if (animAlpha > 0.01f) {
                     val activePulse = if (isHero && !reduce) glowPulse else 1f
                     val activeFloat = if (isHero && !reduce && playing) floatPulse * density else 0f
+
+                    val dropOffsetY = if (isHero && !reduce) {
+                        (1f - dropProgress.value) * -175f * density
+                    } else 0f
+
+                    val heavyScaleX = if (isHero && !reduce) {
+                        animScale * (1f + impactSquash.value * 0.16f)
+                    } else animScale
+
+                    val heavyScaleY = if (isHero && !reduce) {
+                        animScale * (1f - impactSquash.value * 0.22f)
+                    } else animScale
+
+                    val heavyTiltZ = if (isHero && !reduce) {
+                        (1f - dropProgress.value) * (if (isEvenWord) -8f else 8f)
+                    } else 0f
 
                     val heroTextStyle = if (isHero && !reduce) {
                         NeedleHeroStyle.copy(
@@ -268,10 +367,12 @@ internal fun Verse(
                         modifier = Modifier
                             .padding(horizontal = 24.dp)
                             .graphicsLayer {
-                                scaleX = animScale
-                                scaleY = animScale
-                                translationY = (animTy * density) + activeFloat
+                                scaleX = heavyScaleX
+                                scaleY = heavyScaleY
+                                translationY = (animTy * density) + activeFloat + dropOffsetY +
+                                        (if (isHero && !reduce) impactSquash.value * 12f * density else 0f)
                                 rotationX = animRotX
+                                rotationZ = heavyTiltZ
                                 alpha = animAlpha.coerceIn(0f, 1f)
                                 cameraDistance = 14f * density
                             }
@@ -332,339 +433,269 @@ internal fun Verse(
                     }
                 }
             }
-
-            // Full-Body Cute 3D Chibi Meta-Muse Figurine delivering each word
-            if (!reduce) {
-                val petHoverY = if (playing) (floatPulse * 2.0f) else 0f
-                val kickAngle = if (playing) limbKick else 0f
-                val facingSign = if (isEvenWord) 1f else -1f
-
-                FullBodyCute3DMuse(
-                    glowPulse = glowPulse,
-                    limbKick = kickAngle,
-                    modifier = Modifier
-                        .size(84.dp)
-                        .graphicsLayer {
-                            translationX = animMuseX * density
-                            translationY = (-188f - hopArc + petHoverY) * density
-                            rotationZ = animMuseTilt
-                            scaleX = facingSign
-                        },
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun FullBodyCute3DMuse(
+private fun BigPlushMusePlacer(
     glowPulse: Float,
-    limbKick: Float,
+    isCarrying: Boolean,
+    impactSquash: Float,
+    leanRight: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val cx = w * 0.48f
+        val cx = w * 0.5f
 
-        // 1. Soft 3D Ambient Stage Aura behind the whole figurine
+        // Warm oatmeal / beige plush palette matching the Meta-Muse reference
+        val plushHighlight = Color(0xFFF5E6D0)
+        val plushMid = Color(0xFFDDC3A1)
+        val plushShadow = Color(0xFFAE8E6A)
+        val plushDeep = Color(0xFF8C6E4D)
+
+        // 1. Soft Ambient Glow Aura behind the plush character
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.26f * glowPulse),
-                    Color(0xFFC4DEFF).copy(alpha = 0.11f * glowPulse),
+                    Color(0xFFFFF2DF).copy(alpha = 0.28f * glowPulse),
+                    Color(0xFFE5C9A3).copy(alpha = 0.12f * glowPulse),
                     Color.Transparent,
                 ),
-                center = Offset(cx, h * 0.50f),
+                center = Offset(cx, h * 0.48f),
                 radius = w * 0.52f,
             ),
             radius = w * 0.52f,
-            center = Offset(cx, h * 0.50f),
+            center = Offset(cx, h * 0.48f),
         )
 
-        // 2. Soft 3D Ground/Floating Drop Shadow beneath feet
+        // 2. Ground Contact Shadow (widens on heavy word impact!)
+        val shadowExpand = 1f + impactSquash * 0.34f
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFF0A1224).copy(alpha = 0.52f),
+                    Color(0xFF0A0806).copy(alpha = 0.62f),
                     Color.Transparent,
                 ),
-                center = Offset(cx, h * 0.92f),
-                radius = w * 0.26f,
+                center = Offset(cx, h * 0.93f),
+                radius = w * 0.32f * shadowExpand,
             ),
-            topLeft = Offset(cx - w * 0.24f, h * 0.87f),
-            size = Size(w * 0.48f, h * 0.09f),
+            topLeft = Offset(cx - w * 0.30f * shadowExpand, h * 0.87f),
+            size = Size(w * 0.60f * shadowExpand, h * 0.11f),
         )
 
-        // 3. Cute Plump 3D Tail curving behind the body
-        val tailPath = Path().apply {
-            moveTo(cx - w * 0.10f, h * 0.72f)
+        // 3. Stubby Little Plush Legs (left & right, bracing outward on heavy slam)
+        val legSpread = impactSquash * 14f
+        // Left stubby leg
+        rotate(degrees = 6f + legSpread, pivot = Offset(cx - w * 0.13f, h * 0.78f)) {
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(plushMid, plushShadow, plushDeep),
+                ),
+                topLeft = Offset(cx - w * 0.21f, h * 0.75f),
+                size = Size(w * 0.16f, h * 0.16f),
+                cornerRadius = CornerRadius(24f, 24f),
+            )
+        }
+        // Right stubby leg
+        rotate(degrees = -6f - legSpread, pivot = Offset(cx + w * 0.13f, h * 0.78f)) {
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(plushMid, plushShadow, plushDeep),
+                ),
+                topLeft = Offset(cx + w * 0.05f, h * 0.75f),
+                size = Size(w * 0.16f, h * 0.16f),
+                cornerRadius = CornerRadius(24f, 24f),
+            )
+        }
+
+        // 4. Pear-Shaped Hooded Plush Body (smooth continuous silhouette from rounded head down to wide belly)
+        val bodyPath = Path().apply {
+            // Top center of rounded hood
+            moveTo(cx, h * 0.08f)
+            // Right side of hood curving gently into wide chubby torso
             cubicTo(
-                cx - w * 0.36f, h * 0.70f,
-                cx - w * 0.40f, h * 0.48f,
-                cx - w * 0.24f, h * 0.46f,
+                cx + w * 0.24f, h * 0.08f,
+                cx + w * 0.27f, h * 0.28f,
+                cx + w * 0.29f, h * 0.42f,
             )
             cubicTo(
-                cx - w * 0.16f, h * 0.46f,
-                cx - w * 0.22f, h * 0.62f,
-                cx - w * 0.08f, h * 0.66f,
+                cx + w * 0.34f, h * 0.58f,
+                cx + w * 0.34f, h * 0.76f,
+                cx + w * 0.22f, h * 0.81f,
+            )
+            // Bottom belly curve
+            cubicTo(
+                cx + w * 0.10f, h * 0.84f,
+                cx - w * 0.10f, h * 0.84f,
+                cx - w * 0.22f, h * 0.81f,
+            )
+            // Left side curving back up to top of hood
+            cubicTo(
+                cx - w * 0.34f, h * 0.76f,
+                cx - w * 0.34f, h * 0.58f,
+                cx - w * 0.29f, h * 0.42f,
+            )
+            cubicTo(
+                cx - w * 0.27f, h * 0.28f,
+                cx - w * 0.24f, h * 0.08f,
+                cx, h * 0.08f,
             )
             close()
         }
+
         drawPath(
-            path = tailPath,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White,
-                    Color(0xFFAEC8EC),
-                    Color(0xFF708CB8),
-                ),
-                start = Offset(cx - w * 0.34f, h * 0.46f),
-                end = Offset(cx - w * 0.10f, h * 0.72f),
-            ),
-        )
-
-        // 4. Back Arm (3D Capsule reaching forward toward the word)
-        rotate(degrees = -18f - limbKick * 0.45f, pivot = Offset(cx + w * 0.08f, h * 0.56f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFFD5E4FA), Color(0xFF7C97C2)),
-                ),
-                topLeft = Offset(cx + w * 0.05f, h * 0.52f),
-                size = Size(w * 0.22f, h * 0.09f),
-                cornerRadius = CornerRadius(14f, 14f),
-            )
-        }
-
-        // 5. Cute Stubby 3D Legs (kicking happily in the air)
-        // Back leg
-        rotate(degrees = 16f - limbKick * 0.6f, pivot = Offset(cx - w * 0.05f, h * 0.75f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFFD8E6FC), Color(0xFF7D98C4)),
-                ),
-                topLeft = Offset(cx - w * 0.10f, h * 0.73f),
-                size = Size(w * 0.11f, h * 0.15f),
-                cornerRadius = CornerRadius(18f, 18f),
-            )
-        }
-        // Front leg
-        rotate(degrees = -14f + limbKick * 0.6f, pivot = Offset(cx + w * 0.05f, h * 0.75f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White, Color(0xFF9EB9E2)),
-                ),
-                topLeft = Offset(cx + w * 0.00f, h * 0.73f),
-                size = Size(w * 0.11f, h * 0.15f),
-                cornerRadius = CornerRadius(18f, 18f),
-            )
-        }
-
-        // 6. Full-Body Plump Chibi 3D Torso (Pear-shaped Pixar figurine shading)
-        val bodyCenter = Offset(cx, h * 0.64f)
-        val bodyRadius = w * 0.175f
-        drawCircle(
+            path = bodyPath,
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White,
-                    Color(0xFFEAF2FF),
-                    Color(0xFF9BB7E0),
-                    Color(0xFF5D77A3),
+                    plushHighlight,
+                    plushMid,
+                    plushShadow,
+                    plushDeep,
                 ),
-                center = Offset(cx + bodyRadius * 0.22f, bodyCenter.y - bodyRadius * 0.28f),
-                radius = bodyRadius * 1.45f,
+                center = Offset(cx - w * 0.06f, h * 0.35f),
+                radius = h * 0.68f,
             ),
-            radius = bodyRadius,
-            center = bodyCenter,
-        )
-        // Glowing heart/music core emblem on chest
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF9BE7FF),
-                    Color(0xFF4CA8FF).copy(alpha = 0.6f),
-                    Color.Transparent,
-                ),
-                center = Offset(cx + bodyRadius * 0.35f, bodyCenter.y),
-                radius = bodyRadius * 0.42f,
-            ),
-            radius = bodyRadius * 0.36f,
-            center = Offset(cx + bodyRadius * 0.35f, bodyCenter.y),
         )
 
-        // 7. Front Arm (3D porcelain arm reaching out to present/deliver the word!)
-        rotate(degrees = -26f + limbKick * 0.35f, pivot = Offset(cx - w * 0.02f, h * 0.57f)) {
+        // Subtle fuzzy plush rim highlight along top-left edge
+        drawPath(
+            path = bodyPath,
+            color = Color(0xFFFFF8EE).copy(alpha = 0.45f),
+            style = Stroke(width = 2.2.dp.toPx()),
+        )
+
+        // 5. Chubby Plush Arms (lifted forward when carrying/placing heavy word, relaxed at sides after)
+        val leftArmAngle = if (isCarrying) -38f else 18f
+        val rightArmAngle = if (isCarrying) 38f else -18f
+
+        // Left chubby plush arm
+        rotate(degrees = leftArmAngle, pivot = Offset(cx - w * 0.25f, h * 0.48f)) {
             drawRoundRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color.White, Color(0xFF96B2DC)),
+                    colors = listOf(plushHighlight, plushMid, plushShadow),
                 ),
-                topLeft = Offset(cx - w * 0.02f, h * 0.53f),
-                size = Size(w * 0.25f, h * 0.095f),
-                cornerRadius = CornerRadius(16f, 16f),
-            )
-            // Tiny glowing magic spark at the tip of its hand
-            drawCircle(
-                color = Color.White.copy(alpha = 0.95f * glowPulse),
-                radius = 3.2.dp.toPx(),
-                center = Offset(cx + w * 0.25f, h * 0.575f),
+                topLeft = Offset(cx - w * 0.37f, h * 0.45f),
+                size = Size(w * 0.15f, h * 0.28f),
+                cornerRadius = CornerRadius(26f, 26f),
             )
         }
-
-        // 8. Cute 3D Sculpted Cat/Muse Ears on top of head
-        val headCenter = Offset(cx, h * 0.34f)
-        val headRadius = w * 0.245f
-
-        val backEar = Path().apply {
-            moveTo(cx - headRadius * 0.55f, headCenter.y - headRadius * 0.58f)
-            lineTo(cx - headRadius * 0.72f, headCenter.y - headRadius * 1.32f)
-            lineTo(cx - headRadius * 0.12f, headCenter.y - headRadius * 0.85f)
-            close()
+        // Right chubby plush arm
+        rotate(degrees = rightArmAngle, pivot = Offset(cx + w * 0.25f, h * 0.48f)) {
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(plushHighlight, plushMid, plushShadow),
+                ),
+                topLeft = Offset(cx + w * 0.22f, h * 0.45f),
+                size = Size(w * 0.15f, h * 0.28f),
+                cornerRadius = CornerRadius(26f, 26f),
+            )
         }
-        drawPath(
-            path = backEar,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFFE6F0FF), Color(0xFF839EC9)),
-            ),
+
+        // 6. Recessed Rounded Cream Face Opening inside the Hood
+        val faceLeft = cx - w * 0.195f
+        val faceTop = h * 0.175f
+        val faceW = w * 0.39f
+        val faceH = h * 0.255f
+
+        // Inner hood shadow rim around the face opening for 3D plush depth
+        drawRoundRect(
+            color = Color(0xFF7D6040).copy(alpha = 0.55f),
+            topLeft = Offset(faceLeft - 2.dp.toPx(), faceTop - 2.dp.toPx()),
+            size = Size(faceW + 4.dp.toPx(), faceH + 4.dp.toPx()),
+            cornerRadius = CornerRadius(faceH * 0.48f, faceH * 0.48f),
         )
 
-        val frontEar = Path().apply {
-            moveTo(cx + headRadius * 0.05f, headCenter.y - headRadius * 0.82f)
-            lineTo(cx + headRadius * 0.45f, headCenter.y - headRadius * 1.36f)
-            lineTo(cx + headRadius * 0.62f, headCenter.y - headRadius * 0.56f)
-            close()
-        }
-        drawPath(
-            path = frontEar,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.White, Color(0xFFB8D0F5)),
-            ),
-        )
-        // Soft pink inner ear blush
-        val innerEar = Path().apply {
-            moveTo(cx + headRadius * 0.16f, headCenter.y - headRadius * 0.80f)
-            lineTo(cx + headRadius * 0.40f, headCenter.y - headRadius * 1.16f)
-            lineTo(cx + headRadius * 0.50f, headCenter.y - headRadius * 0.66f)
-            close()
-        }
-        drawPath(
-            path = innerEar,
-            color = Color(0xFFFFB5D0).copy(alpha = 0.72f),
-        )
-
-        // 9. Oversized Cute Chibi 3D Head (Glossy porcelain 3D shading + ambient neck shadow)
-        drawCircle(
+        // Warm creamy skin face pad
+        drawRoundRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White,
-                    Color(0xFFF2F7FF),
-                    Color(0xFFA7C1E8),
-                    Color(0xFF627CA8),
+                    Color(0xFFFFF4E4),
+                    Color(0xFFF6DFC1),
+                    Color(0xFFE0BE96),
                 ),
-                center = Offset(cx + headRadius * 0.25f, headCenter.y - headRadius * 0.30f),
-                radius = headRadius * 1.38f,
+                center = Offset(cx, faceTop + faceH * 0.42f),
+                radius = faceW * 0.68f,
             ),
-            radius = headRadius,
-            center = headCenter,
+            topLeft = Offset(faceLeft, faceTop),
+            size = Size(faceW, faceH),
+            cornerRadius = CornerRadius(faceH * 0.46f, faceH * 0.46f),
         )
 
-        // Top-left 3D studio rim specular highlight on forehead
+        // 7. Rosy Coral-Peach Cheek Blush (just like the reference image)
+        val cheekY = faceTop + faceH * 0.62f
         drawOval(
-            color = Color.White.copy(alpha = 0.82f),
-            topLeft = Offset(cx - headRadius * 0.42f, headCenter.y - headRadius * 0.68f),
-            size = Size(headRadius * 0.46f, headRadius * 0.22f),
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFE87A6B).copy(alpha = 0.62f),
+                    Color(0xFFE87A6B).copy(alpha = 0f),
+                ),
+                center = Offset(cx - faceW * 0.28f, cheekY),
+                radius = faceW * 0.18f,
+            ),
+            topLeft = Offset(cx - faceW * 0.44f, cheekY - faceH * 0.14f),
+            size = Size(faceW * 0.32f, faceH * 0.28f),
+        )
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFE87A6B).copy(alpha = 0.62f),
+                    Color(0xFFE87A6B).copy(alpha = 0f),
+                ),
+                center = Offset(cx + faceW * 0.28f, cheekY),
+                radius = faceW * 0.18f,
+            ),
+            topLeft = Offset(cx + faceW * 0.12f, cheekY - faceH * 0.14f),
+            size = Size(faceW * 0.32f, faceH * 0.28f),
         )
 
-        // 10. Big Glossy Pixar/Muse Eyes with Dual Catchlights & Rosy Cheeks
-        // Front Eye
-        val frontEye = Offset(cx + headRadius * 0.44f, headCenter.y + headRadius * 0.06f)
-        drawOval(
-            color = Color(0xFF0E1626),
-            topLeft = Offset(frontEye.x - headRadius * 0.15f, frontEye.y - headRadius * 0.21f),
-            size = Size(headRadius * 0.30f, headRadius * 0.42f),
-        )
-        // Primary & secondary glossy eye catchlights
+        // 8. Wide-Set Glossy Black Dot Eyes with Crisp White Catchlights + Tiny U-Smile
+        val lookShiftX = if (leanRight) 2.5f else -2.5f
+        val eyeY = faceTop + faceH * 0.46f
+        val leftEyeCenter = Offset(cx - faceW * 0.24f + lookShiftX, eyeY)
+        val rightEyeCenter = Offset(cx + faceW * 0.24f + lookShiftX, eyeY)
+        val eyeRadius = faceW * 0.068f
+
+        // Left glossy black dot eye
         drawCircle(
-            color = Color.White,
-            radius = headRadius * 0.085f,
-            center = Offset(frontEye.x + headRadius * 0.05f, frontEye.y - headRadius * 0.08f),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.85f),
-            radius = headRadius * 0.042f,
-            center = Offset(frontEye.x - headRadius * 0.04f, frontEye.y + headRadius * 0.09f),
-        )
-
-        // Far Eye (slightly smaller for 3/4 3D perspective)
-        val backEye = Offset(cx + headRadius * 0.02f, headCenter.y + headRadius * 0.06f)
-        drawOval(
-            color = Color(0xFF0E1626),
-            topLeft = Offset(backEye.x - headRadius * 0.12f, backEye.y - headRadius * 0.19f),
-            size = Size(headRadius * 0.24f, headRadius * 0.38f),
+            color = Color(0xFF14110E),
+            radius = eyeRadius,
+            center = leftEyeCenter,
         )
         drawCircle(
             color = Color.White,
-            radius = headRadius * 0.07f,
-            center = Offset(backEye.x + headRadius * 0.04f, backEye.y - headRadius * 0.07f),
+            radius = eyeRadius * 0.36f,
+            center = Offset(leftEyeCenter.x - eyeRadius * 0.30f, leftEyeCenter.y - eyeRadius * 0.32f),
         )
 
-        // Cute Rosy 3D Cheek Blush
-        drawOval(
-            color = Color(0xFFFF8FB8).copy(alpha = 0.55f),
-            topLeft = Offset(cx + headRadius * 0.36f, headCenter.y + headRadius * 0.26f),
-            size = Size(headRadius * 0.28f, headRadius * 0.15f),
+        // Right glossy black dot eye
+        drawCircle(
+            color = Color(0xFF14110E),
+            radius = eyeRadius,
+            center = rightEyeCenter,
         )
-        drawOval(
-            color = Color(0xFFFF8FB8).copy(alpha = 0.42f),
-            topLeft = Offset(cx - headRadius * 0.10f, headCenter.y + headRadius * 0.26f),
-            size = Size(headRadius * 0.24f, headRadius * 0.14f),
+        drawCircle(
+            color = Color.White,
+            radius = eyeRadius * 0.36f,
+            center = Offset(rightEyeCenter.x - eyeRadius * 0.30f, rightEyeCenter.y - eyeRadius * 0.32f),
         )
 
-        // Tiny cute 'w' smile
-        val mouthPath = Path().apply {
-            moveTo(cx + headRadius * 0.18f, headCenter.y + headRadius * 0.28f)
+        // Cute tiny curved U-smile right between the cheeks
+        val smileY = faceTop + faceH * 0.56f
+        val smileWidth = faceW * 0.13f
+        val smilePath = Path().apply {
+            moveTo(cx - smileWidth * 0.5f + lookShiftX, smileY)
             quadraticTo(
-                cx + headRadius * 0.24f, headCenter.y + headRadius * 0.36f,
-                cx + headRadius * 0.29f, headCenter.y + headRadius * 0.28f,
-            )
-            quadraticTo(
-                cx + headRadius * 0.34f, headCenter.y + headRadius * 0.36f,
-                cx + headRadius * 0.40f, headCenter.y + headRadius * 0.28f,
+                cx + lookShiftX, smileY + faceH * 0.13f,
+                cx + smileWidth * 0.5f + lookShiftX, smileY,
             )
         }
         drawPath(
-            path = mouthPath,
-            color = Color(0xFF33476B),
-            style = Stroke(width = 2.2f, cap = StrokeCap.Round),
-        )
-
-        // 11. Sleek 3D Meta-Muse Headphones Cup on side of head with glowing cyan LED ring
-        val cupCenter = Offset(cx - headRadius * 0.32f, headCenter.y + headRadius * 0.04f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF4B628A), Color(0xFF1D293E)),
-                center = cupCenter,
-                radius = headRadius * 0.36f,
-            ),
-            radius = headRadius * 0.34f,
-            center = cupCenter,
-        )
-        drawCircle(
-            color = Color(0xFF8BE4FF).copy(alpha = 0.85f * glowPulse),
-            radius = headRadius * 0.22f,
-            center = cupCenter,
-            style = Stroke(width = 2.5f),
-        )
-
-        // 12. Orbiting Musical Sparkle Particles around the Muse's outstretched hand
-        val orbitAngle = glowPulse * 4.2f
-        val spark1 = Offset(
-            cx + w * 0.28f + cos(orbitAngle) * 8f,
-            h * 0.54f + sin(orbitAngle) * 8f,
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.92f * glowPulse),
-            radius = 2.5.dp.toPx(),
-            center = spark1,
+            path = smilePath,
+            color = Color(0xFF1A1512),
+            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
