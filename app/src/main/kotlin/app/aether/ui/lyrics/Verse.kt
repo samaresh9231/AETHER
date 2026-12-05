@@ -1,6 +1,7 @@
 package app.aether.ui.lyrics
 
 import android.os.Build
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,19 +13,33 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -33,31 +48,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aether.core.designsystem.glass.LocalReduceMotion
-import app.aether.core.designsystem.theme.Ink
-import app.aether.core.designsystem.theme.Motion
 import app.aether.core.designsystem.theme.Sans
-import app.aether.core.designsystem.theme.Serif
 import app.aether.core.lyrics.LyricsLine
 import app.aether.ui.lyrics.line.LyricClock
 import kotlinx.coroutines.Dispatchers
@@ -65,34 +74,51 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class NeedleToken(
+private enum class BubbleKind {
+    OUTGOING_BLUE,
+    INCOMING_DARK,
+    MAPS_CARD,
+}
+
+private data class ChatWordSlice(
+    val word: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+private data class ChatLyricItem(
     val id: Int,
     val text: String,
     val subText: String?,
     val startMs: Long,
     val endMs: Long,
-    val seekMs: Long,
+    val kind: BubbleKind,
+    val words: List<ChatWordSlice>,
 )
 
-private val NeedleHeroStyle = TextStyle(
+private val BubbleWordStyle = TextStyle(
     fontFamily = Sans,
-    fontWeight = FontWeight.Black,
-    fontSize = 52.sp,
-    lineHeight = 56.sp,
-    letterSpacing = (-1.6).sp,
-    textAlign = TextAlign.Center,
-)
-
-private val NeedleSubStyle = TextStyle(
-    fontFamily = Serif,
-    fontStyle = FontStyle.Italic,
     fontWeight = FontWeight.Medium,
     fontSize = 18.sp,
-    lineHeight = 22.sp,
-    textAlign = TextAlign.Center,
+    lineHeight = 23.sp,
+    letterSpacing = (-0.25).sp,
 )
 
-private const val SettleS = 0.36f
+private val MapHeroWordStyle = TextStyle(
+    fontFamily = Sans,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 20.sp,
+    lineHeight = 25.sp,
+    letterSpacing = (-0.35).sp,
+)
+
+private val MapMetaStyle = TextStyle(
+    fontFamily = Sans,
+    fontWeight = FontWeight.Normal,
+    fontSize = 11.5.sp,
+    lineHeight = 14.sp,
+)
+
 private const val PausedPollMs = 120L
 
 @Composable
@@ -107,7 +133,7 @@ internal fun Verse(
     latinFirst: Boolean = false,
 ) {
     val reduce = LocalReduceMotion.current
-    val glowing = !reduce && Build.VERSION.SDK_INT >= 31
+    val supportsBlur = !reduce && Build.VERSION.SDK_INT >= 31
     val rows = remember(lines) { VLine.of(lines) }
     val clock = rememberVerseClock(rows, positionNow, playing)
 
@@ -124,310 +150,111 @@ internal fun Verse(
         }
     }
 
-    val tokens = remember(rows, glosses, latinRows, latinFirst) {
-        buildNeedleTokens(rows, glosses, latinRows, latinFirst)
+    val chatItems = remember(rows, glosses, latinRows, latinFirst) {
+        buildChatLyricItems(rows, glosses, latinRows, latinFirst)
     }
 
-    val activeIndex by remember(tokens) {
+    val activeIndex by remember(chatItems) {
         derivedStateOf {
-            if (tokens.isEmpty()) -1
+            if (chatItems.isEmpty()) -1
             else {
                 val now = clock.longValue
-                val idx = tokens.indexOfLast { now >= it.startMs }
+                val idx = chatItems.indexOfLast { now >= it.startMs }
                 if (idx < 0) 0 else idx
             }
         }
     }
 
-    // Heavy Lift & Slam Physics triggered each time activeIndex changes
-    val dropProgress = remember { Animatable(1f) }
-    val impactSquash = remember { Animatable(0f) }
-    val shockwaveAlpha = remember { Animatable(0f) }
-
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && !reduce) {
-            dropProgress.snapTo(0f)
-            impactSquash.snapTo(0f)
-            shockwaveAlpha.snapTo(0f)
-
-            // 1. Plush Muse drops down carrying the heavy word
-            dropProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing)
-            )
-
-            // 2. Heavy landing thud & shockwave ring on placement
-            launch {
-                shockwaveAlpha.snapTo(1f)
-                shockwaveAlpha.animateTo(0f, animationSpec = tween(durationMillis = 420))
-            }
-            impactSquash.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 65)
-            )
-            impactSquash.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            )
-        } else {
-            dropProgress.snapTo(1f)
-            impactSquash.snapTo(0f)
-            shockwaveAlpha.snapTo(0f)
-        }
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "needle_kinetic_glow")
-    val glowPulse by infiniteTransition.animateFloat(
-        initialValue = 0.74f,
+    // Subtle continuous 3D camera sway matching the smooth drifting feel in the video
+    val infiniteTransition = rememberInfiniteTransition(label = "chat_stage_sway")
+    val stageRotZ by infiniteTransition.animateFloat(
+        initialValue = -1.1f,
+        targetValue = 1.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "stageRotZ",
+    )
+    val stageRotY by infiniteTransition.animateFloat(
+        initialValue = -3.2f,
+        targetValue = 3.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "stageRotY",
+    )
+    val mapPulse by infiniteTransition.animateFloat(
+        initialValue = 0.65f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "glowPulse",
-    )
-    val floatPulse by infiniteTransition.animateFloat(
-        initialValue = -2.0f,
-        targetValue = 2.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "floatPulse",
-    )
-    val effortShake by infiniteTransition.animateFloat(
-        initialValue = -1.8f,
-        targetValue = 1.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 170, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "effortShake",
-    )
-
-    val isEvenWord = activeIndex % 2 == 0
-    val targetMuseX = when {
-        activeIndex < 0 -> 0f
-        isEvenWord -> -54f
-        else -> 54f
-    }
-    val animMuseX by animateFloatAsState(
-        targetValue = targetMuseX,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
-        label = "museX"
+        label = "mapPulse",
     )
 
     val density = LocalDensity.current.density
 
     Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomCenter,
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (tokens.isNotEmpty() && activeIndex >= 0) {
-            val startIdx = (activeIndex - 1).coerceAtLeast(0)
-            val endIdx = (activeIndex + 3).coerceAtMost(tokens.lastIndex)
+        if (chatItems.isNotEmpty() && activeIndex >= 0) {
+            val startIdx = (activeIndex - 2).coerceAtLeast(0)
+            val nowMs = clock.longValue
 
-            // Impact shockwave ring under the newly placed heavy word
-            if (!reduce && shockwaveAlpha.value > 0.01f) {
-                val ringRadius = (48f + (1f - shockwaveAlpha.value) * 145f) * density
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { translationY = -126f * density }
-                ) {
-                    val center = Offset(size.width * 0.5f, size.height)
-                    drawOval(
-                        color = Color.White.copy(alpha = 0.45f * shockwaveAlpha.value),
-                        topLeft = Offset(center.x - ringRadius, center.y - ringRadius * 0.24f),
-                        size = Size(ringRadius * 2f, ringRadius * 0.48f),
-                        style = Stroke(width = 3.dp.toPx() * shockwaveAlpha.value)
-                    )
-                }
-            }
-
-            // BIG Plush Hooded Muse Mascot standing behind & slamming each heavy word into place
-            if (!reduce) {
-                val isCarrying = dropProgress.value < 0.98f
-                val shakeX = if (isCarrying && playing) effortShake else 0f
-                val dropHeightY = (1f - dropProgress.value) * -175f
-                val squatOffsetY = impactSquash.value * 20f
-                val hoverY = if (!isCarrying && playing) floatPulse * 2.2f else 0f
-
-                val museSquashX = 1f + impactSquash.value * 0.18f
-                val museSquashY = 1f - impactSquash.value * 0.24f
-
-                BigPlushMusePlacer(
-                    glowPulse = glowPulse,
-                    isCarrying = isCarrying,
-                    impactSquash = impactSquash.value,
-                    leanRight = isEvenWord,
-                    modifier = Modifier
-                        .size(148.dp)
-                        .graphicsLayer {
-                            translationX = (animMuseX + shakeX) * density
-                            translationY = (-196f + dropHeightY + squatOffsetY + hoverY) * density
-                            scaleX = museSquashX
-                            scaleY = museSquashY
-                            rotationZ = if (isCarrying) (if (isEvenWord) 9f else -9f) else (if (isEvenWord) 3f else -3f)
-                        },
-                )
-            }
-
-            for (index in startIdx..endIdx) {
-                val token = tokens[index]
-                val slotOffset = index - activeIndex // -1 = exiting front, 0 = active hero, +1..+3 = approaching from back
-                val isHero = slotOffset == 0
-
-                val targetScale = when (slotOffset) {
-                    -1 -> 1.42f
-                    0 -> 1.06f
-                    1 -> 0.62f
-                    2 -> 0.38f
-                    else -> 0.22f
-                }
-
-                val targetTranslateYDp = when (slotOffset) {
-                    -1 -> 92f
-                    0 -> -134f
-                    1 -> -228f
-                    2 -> -292f
-                    else -> -338f
-                }
-
-                val targetAlpha = when (slotOffset) {
-                    -1 -> 0f
-                    0 -> 1f
-                    1 -> 0.52f
-                    2 -> 0.24f
-                    else -> 0f
-                }
-
-                val targetBlurDp = when (slotOffset) {
-                    -1 -> 12f
-                    0 -> 0f
-                    1 -> 1.6f
-                    2 -> 3.4f
-                    else -> 5.5f
-                }
-
-                val targetRotX = when (slotOffset) {
-                    -1 -> -14f
-                    0 -> 0f
-                    1 -> 11f
-                    2 -> 19f
-                    else -> 25f
-                }
-
-                val popSpringSpec = Motion.fluid(SettleS, 0.58f, 0.001f)
-                val smoothSpec = Motion.fluid(SettleS, 0.78f, 0.001f)
-
-                val animScale by animateFloatAsState(targetScale, popSpringSpec, label = "needleScale_${token.id}")
-                val animTy by animateFloatAsState(targetTranslateYDp, popSpringSpec, label = "needleTy_${token.id}")
-                val animAlpha by animateFloatAsState(targetAlpha, Motion.fluid(0.26f, 1f, 0.001f), label = "needleAlpha_${token.id}")
-                val animBlur by animateFloatAsState(if (glowing) targetBlurDp else 0f, smoothSpec, label = "needleBlur_${token.id}")
-                val animRotX by animateFloatAsState(if (reduce) 0f else targetRotX, popSpringSpec, label = "needleRotX_${token.id}")
-
-                if (animAlpha > 0.01f) {
-                    val activePulse = if (isHero && !reduce) glowPulse else 1f
-                    val activeFloat = if (isHero && !reduce && playing) floatPulse * density else 0f
-
-                    val dropOffsetY = if (isHero && !reduce) {
-                        (1f - dropProgress.value) * -175f * density
-                    } else 0f
-
-                    val heavyScaleX = if (isHero && !reduce) {
-                        animScale * (1f + impactSquash.value * 0.16f)
-                    } else animScale
-
-                    val heavyScaleY = if (isHero && !reduce) {
-                        animScale * (1f - impactSquash.value * 0.22f)
-                    } else animScale
-
-                    val heavyTiltZ = if (isHero && !reduce) {
-                        (1f - dropProgress.value) * (if (isEvenWord) -8f else 8f)
-                    } else 0f
-
-                    val heroTextStyle = if (isHero && !reduce) {
-                        NeedleHeroStyle.copy(
-                            shadow = Shadow(
-                                color = Color.White.copy(alpha = 0.85f * activePulse),
-                                offset = Offset.Zero,
-                                blurRadius = 26f * activePulse,
-                            )
-                        )
-                    } else {
-                        NeedleHeroStyle
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        if (!reduce && playing) {
+                            rotationZ = stageRotZ
+                            rotationY = stageRotY
+                            cameraDistance = 18f * density
+                        }
                     }
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .padding(horizontal = 24.dp)
-                            .graphicsLayer {
-                                scaleX = heavyScaleX
-                                scaleY = heavyScaleY
-                                translationY = (animTy * density) + activeFloat + dropOffsetY +
-                                        (if (isHero && !reduce) impactSquash.value * 12f * density else 0f)
-                                rotationX = animRotX
-                                rotationZ = heavyTiltZ
-                                alpha = animAlpha.coerceIn(0f, 1f)
-                                cameraDistance = 14f * density
-                            }
-                            .then(
-                                if (isHero && !reduce) {
-                                    Modifier.drawBehind {
-                                        val haloRadius = (size.maxDimension * 0.75f).coerceAtLeast(120f)
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    Color.White.copy(alpha = 0.24f * activePulse),
-                                                    Color(0xFFD6E6FF).copy(alpha = 0.09f * activePulse),
-                                                    Color.Transparent,
-                                                ),
-                                                center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                                radius = haloRadius,
-                                            ),
-                                            radius = haloRadius,
-                                        )
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .then(
-                                if (glowing && animBlur > 0.2f) {
-                                    Modifier.blur(animBlur.dp, BlurredEdgeTreatment.Unbounded)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                onSeek(token.seekMs)
-                            },
-                    ) {
-                        BasicText(
-                            text = token.text,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Visible,
-                            style = heroTextStyle,
-                            color = { Ink.White },
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.78f,
+                            stiffness = Spring.StiffnessMediumLow,
                         )
-                        if (isHero && !token.subText.isNullOrBlank()) {
-                            BasicText(
-                                text = token.subText,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                style = NeedleSubStyle,
-                                color = { Color.White.copy(alpha = 0.78f) },
-                                modifier = Modifier.padding(top = 6.dp),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                for (index in startIdx..activeIndex) {
+                    val item = chatItems[index]
+                    val age = activeIndex - index // 0 = active hero, 1 = recent past, 2 = fading older past
+
+                    key(item.id) {
+                        val visibleWordCount = if (age == 0) {
+                            val reached = item.words.count { nowMs >= it.startMs }
+                            reached.coerceIn(1, item.words.size.coerceAtLeast(1))
+                        } else {
+                            item.words.size
+                        }
+
+                        if (item.kind == BubbleKind.MAPS_CARD) {
+                            MapsLyricCardRow(
+                                item = item,
+                                visibleWordCount = visibleWordCount,
+                                age = age,
+                                mapPulse = mapPulse,
+                                supportsBlur = supportsBlur,
+                                reduceMotion = reduce,
+                                onClick = { onSeek(item.startMs) },
+                            )
+                        } else {
+                            GrowingMessageBubbleRow(
+                                item = item,
+                                visibleWordCount = visibleWordCount,
+                                age = age,
+                                supportsBlur = supportsBlur,
+                                reduceMotion = reduce,
+                                onClick = { onSeek(item.startMs) },
                             )
                         }
                     }
@@ -437,277 +264,520 @@ internal fun Verse(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BigPlushMusePlacer(
-    glowPulse: Float,
-    isCarrying: Boolean,
-    impactSquash: Float,
-    leanRight: Boolean,
+private fun GrowingMessageBubbleRow(
+    item: ChatLyricItem,
+    visibleWordCount: Int,
+    age: Int,
+    supportsBlur: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+) {
+    val isOutgoing = item.kind == BubbleKind.OUTGOING_BLUE
+    val isActive = age == 0
+    val density = LocalDensity.current.density
+
+    // Spring-swing entrance animation when the bubble first appears
+    val enterScale = remember { Animatable(if (reduceMotion) 1f else 0.74f) }
+    val enterSwing = remember {
+        Animatable(if (reduceMotion) 0f else if (isOutgoing) 7.5f else -7.5f)
+    }
+    val enterSlideY = remember { Animatable(if (reduceMotion) 0f else 28f) }
+
+    LaunchedEffect(Unit) {
+        if (!reduceMotion) {
+            launch {
+                enterScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.56f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+            launch {
+                enterSwing.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.44f,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+                )
+            }
+            launch {
+                enterSlideY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.66f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+        }
+    }
+
+    // Smoothly shrink and fade past bubbles as they move upward
+    val ageScale by animateFloatAsState(
+        targetValue = when (age) {
+            0 -> 1.0f
+            1 -> 0.90f
+            else -> 0.80f
+        },
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "bubbleAgeScale",
+    )
+    val ageAlpha by animateFloatAsState(
+        targetValue = when (age) {
+            0 -> 1.0f
+            1 -> 0.62f
+            else -> 0.28f
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "bubbleAgeAlpha",
+    )
+
+    val bubbleShape = if (isOutgoing) {
+        RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp, bottomStart = 21.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp, bottomStart = 6.dp, bottomEnd = 21.dp)
+    }
+
+    val bubbleBrush = if (isOutgoing) {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF1A8EFF), Color(0xFF007AFF)),
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF313136).copy(alpha = 0.94f), Color(0xFF232328).copy(alpha = 0.94f)),
+        )
+    }
+
+    val pivot = if (isOutgoing) TransformOrigin(0.95f, 0.90f) else TransformOrigin(0.05f, 0.90f)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(min = 52.dp, max = 284.dp)
+                .graphicsLayer {
+                    val combinedScale = enterScale.value * ageScale
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    rotationZ = enterSwing.value
+                    translationY = enterSlideY.value * density
+                    alpha = ageAlpha
+                    transformOrigin = pivot
+                }
+                .clip(bubbleShape)
+                .background(bubbleBrush)
+                .border(
+                    width = 0.75.dp,
+                    color = Color.White.copy(alpha = if (isOutgoing) 0.22f else 0.12f),
+                    shape = bubbleShape,
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                )
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.74f,
+                        stiffness = Spring.StiffnessMedium,
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Column {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val wordsToShow = item.words.take(visibleWordCount)
+                    wordsToShow.forEachIndexed { wIdx, slice ->
+                        key("${item.id}_$wIdx") {
+                            BlurPopWord(
+                                word = slice.word,
+                                style = BubbleWordStyle,
+                                animateIn = isActive && !reduceMotion,
+                                supportsBlur = supportsBlur,
+                            )
+                        }
+                    }
+                }
+                if (!item.subText.isNullOrBlank() && visibleWordCount >= item.words.size) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    BasicText(
+                        text = item.subText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MapMetaStyle,
+                        color = { Color.White.copy(alpha = 0.74f) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MapsLyricCardRow(
+    item: ChatLyricItem,
+    visibleWordCount: Int,
+    age: Int,
+    mapPulse: Float,
+    supportsBlur: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+) {
+    val isActive = age == 0
+    val density = LocalDensity.current.density
+
+    val enterScale = remember { Animatable(if (reduceMotion) 1f else 0.78f) }
+    val enterSwing = remember { Animatable(if (reduceMotion) 0f else -5.5f) }
+    val enterSlideY = remember { Animatable(if (reduceMotion) 0f else 34f) }
+
+    LaunchedEffect(Unit) {
+        if (!reduceMotion) {
+            launch {
+                enterScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.60f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+            launch {
+                enterSwing.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.48f,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+                )
+            }
+            launch {
+                enterSlideY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.68f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+        }
+    }
+
+    // Matches the clip: centered & bold while active, then tucks smaller to the left when past
+    val cardScale by animateFloatAsState(
+        targetValue = when (age) {
+            0 -> 1.0f
+            1 -> 0.78f
+            else -> 0.66f
+        },
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+        label = "mapCardScale",
+    )
+    val cardAlpha by animateFloatAsState(
+        targetValue = when (age) {
+            0 -> 1.0f
+            1 -> 0.56f
+            else -> 0.24f
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "mapCardAlpha",
+    )
+    val tuckLeftDp by animateFloatAsState(
+        targetValue = if (age == 0) 0f else -36f,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+        label = "mapTuckLeft",
+    )
+
+    val cardShape = RoundedCornerShape(22.dp)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(292.dp)
+                .graphicsLayer {
+                    val combinedScale = enterScale.value * cardScale
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    rotationZ = enterSwing.value
+                    translationX = tuckLeftDp * density
+                    translationY = enterSlideY.value * density
+                    alpha = cardAlpha
+                    transformOrigin = TransformOrigin(0.18f, 0.50f)
+                }
+                .clip(cardShape)
+                .background(Color(0xFF1D2028).copy(alpha = 0.96f))
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = if (isActive) 0.22f else 0.10f),
+                    shape = cardShape,
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
+            // Stylized Dark Apple Maps Preview Header with pulsing blue location beacon
+            DarkAppleMapPreview(
+                pulse = mapPulse,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp),
+            )
+
+            // Frosted bottom panel with Maps label, live word-by-word lyric, and pin subtitle
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF23262F), Color(0xFF1A1C23)),
+                        )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                // Tiny "Maps" badge row
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A84FF)),
+                    )
+                    BasicText(
+                        text = "Maps",
+                        style = MapMetaStyle.copy(fontWeight = FontWeight.Medium),
+                        color = { Color(0xFFA0A8B8) },
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(5.dp))
+
+                // Growing word-by-word lyric inside the Maps card
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val wordsToShow = item.words.take(visibleWordCount)
+                    wordsToShow.forEachIndexed { wIdx, slice ->
+                        key("map_${item.id}_$wIdx") {
+                            BlurPopWord(
+                                word = slice.word,
+                                style = MapHeroWordStyle,
+                                animateIn = isActive && !reduceMotion,
+                                supportsBlur = supportsBlur,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(5.dp))
+
+                // Subtitle row with mini drawn navigation arrow
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Canvas(modifier = Modifier.size(10.dp)) {
+                        val arrowPath = Path().apply {
+                            moveTo(size.width * 0.1f, size.height * 0.45f)
+                            lineTo(size.width * 0.92f, size.height * 0.08f)
+                            lineTo(size.width * 0.55f, size.height * 0.92f)
+                            lineTo(size.width * 0.46f, size.height * 0.54f)
+                            close()
+                        }
+                        drawPath(arrowPath, color = Color(0xFFCBD5E1))
+                    }
+                    BasicText(
+                        text = item.subText?.takeIf { it.isNotBlank() } ?: "Now Playing • AETHER",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MapMetaStyle,
+                        color = { Color(0xFF9EA8BA) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkAppleMapPreview(
+    pulse: Float,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val cx = w * 0.5f
 
-        // Warm oatmeal / beige plush palette matching the Meta-Muse reference
-        val plushHighlight = Color(0xFFF5E6D0)
-        val plushMid = Color(0xFFDDC3A1)
-        val plushShadow = Color(0xFFAE8E6A)
-        val plushDeep = Color(0xFF8C6E4D)
+        // Deep night-mode Apple Maps navy base
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF1A2538), Color(0xFF131B2A), Color(0xFF1B2B42)),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            )
+        )
 
-        // 1. Soft Ambient Glow Aura behind the plush character
+        // Subtle dark city blocks
+        drawRoundRect(
+            color = Color(0xFF223047),
+            topLeft = Offset(w * 0.06f, h * 0.12f),
+            size = Size(w * 0.22f, h * 0.36f),
+            cornerRadius = CornerRadius(6f, 6f),
+        )
+        drawRoundRect(
+            color = Color(0xFF1F2D42),
+            topLeft = Offset(w * 0.68f, h * 0.18f),
+            size = Size(w * 0.26f, h * 0.44f),
+            cornerRadius = CornerRadius(6f, 6f),
+        )
+        drawRoundRect(
+            color = Color(0xFF1E3245),
+            topLeft = Offset(w * 0.32f, h * 0.52f),
+            size = Size(w * 0.24f, h * 0.34f),
+            cornerRadius = CornerRadius(6f, 6f),
+        )
+
+        // Intersecting dark-mode streets & main avenue
+        drawLine(
+            color = Color(0xFF33496B),
+            start = Offset(0f, h * 0.66f),
+            end = Offset(w, h * 0.24f),
+            strokeWidth = 6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color(0xFF283B58),
+            start = Offset(w * 0.18f, 0f),
+            end = Offset(w * 0.42f, h),
+            strokeWidth = 4.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color(0xFF2B4161),
+            start = Offset(w * 0.72f, 0f),
+            end = Offset(w * 0.56f, h),
+            strokeWidth = 3.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+
+        // Glowing curved route line
+        val routePath = Path().apply {
+            moveTo(w * 0.12f, h * 0.85f)
+            quadraticTo(w * 0.46f, h * 0.52f, w * 0.86f, h * 0.30f)
+        }
+        drawPath(
+            path = routePath,
+            color = Color(0xFF3B82F6).copy(alpha = 0.45f),
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+        )
+
+        // Center pulsing iOS blue location beacon
+        val pinCenter = Offset(w * 0.50f, h * 0.48f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFFFFF2DF).copy(alpha = 0.28f * glowPulse),
-                    Color(0xFFE5C9A3).copy(alpha = 0.12f * glowPulse),
+                    Color(0xFF0A84FF).copy(alpha = 0.42f * pulse),
+                    Color(0xFF0A84FF).copy(alpha = 0.14f * pulse),
                     Color.Transparent,
                 ),
-                center = Offset(cx, h * 0.48f),
-                radius = w * 0.52f,
+                center = pinCenter,
+                radius = 28.dp.toPx() * (0.9f + 0.18f * pulse),
             ),
-            radius = w * 0.52f,
-            center = Offset(cx, h * 0.48f),
-        )
-
-        // 2. Ground Contact Shadow (widens on heavy word impact!)
-        val shadowExpand = 1f + impactSquash * 0.34f
-        drawOval(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF0A0806).copy(alpha = 0.62f),
-                    Color.Transparent,
-                ),
-                center = Offset(cx, h * 0.93f),
-                radius = w * 0.32f * shadowExpand,
-            ),
-            topLeft = Offset(cx - w * 0.30f * shadowExpand, h * 0.87f),
-            size = Size(w * 0.60f * shadowExpand, h * 0.11f),
-        )
-
-        // 3. Stubby Little Plush Legs (left & right, bracing outward on heavy slam)
-        val legSpread = impactSquash * 14f
-        // Left stubby leg
-        rotate(degrees = 6f + legSpread, pivot = Offset(cx - w * 0.13f, h * 0.78f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(plushMid, plushShadow, plushDeep),
-                ),
-                topLeft = Offset(cx - w * 0.21f, h * 0.75f),
-                size = Size(w * 0.16f, h * 0.16f),
-                cornerRadius = CornerRadius(24f, 24f),
-            )
-        }
-        // Right stubby leg
-        rotate(degrees = -6f - legSpread, pivot = Offset(cx + w * 0.13f, h * 0.78f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(plushMid, plushShadow, plushDeep),
-                ),
-                topLeft = Offset(cx + w * 0.05f, h * 0.75f),
-                size = Size(w * 0.16f, h * 0.16f),
-                cornerRadius = CornerRadius(24f, 24f),
-            )
-        }
-
-        // 4. Pear-Shaped Hooded Plush Body (smooth continuous silhouette from rounded head down to wide belly)
-        val bodyPath = Path().apply {
-            // Top center of rounded hood
-            moveTo(cx, h * 0.08f)
-            // Right side of hood curving gently into wide chubby torso
-            cubicTo(
-                cx + w * 0.24f, h * 0.08f,
-                cx + w * 0.27f, h * 0.28f,
-                cx + w * 0.29f, h * 0.42f,
-            )
-            cubicTo(
-                cx + w * 0.34f, h * 0.58f,
-                cx + w * 0.34f, h * 0.76f,
-                cx + w * 0.22f, h * 0.81f,
-            )
-            // Bottom belly curve
-            cubicTo(
-                cx + w * 0.10f, h * 0.84f,
-                cx - w * 0.10f, h * 0.84f,
-                cx - w * 0.22f, h * 0.81f,
-            )
-            // Left side curving back up to top of hood
-            cubicTo(
-                cx - w * 0.34f, h * 0.76f,
-                cx - w * 0.34f, h * 0.58f,
-                cx - w * 0.29f, h * 0.42f,
-            )
-            cubicTo(
-                cx - w * 0.27f, h * 0.28f,
-                cx - w * 0.24f, h * 0.08f,
-                cx, h * 0.08f,
-            )
-            close()
-        }
-
-        drawPath(
-            path = bodyPath,
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    plushHighlight,
-                    plushMid,
-                    plushShadow,
-                    plushDeep,
-                ),
-                center = Offset(cx - w * 0.06f, h * 0.35f),
-                radius = h * 0.68f,
-            ),
-        )
-
-        // Subtle fuzzy plush rim highlight along top-left edge
-        drawPath(
-            path = bodyPath,
-            color = Color(0xFFFFF8EE).copy(alpha = 0.45f),
-            style = Stroke(width = 2.2.dp.toPx()),
-        )
-
-        // 5. Chubby Plush Arms (lifted forward when carrying/placing heavy word, relaxed at sides after)
-        val leftArmAngle = if (isCarrying) -38f else 18f
-        val rightArmAngle = if (isCarrying) 38f else -18f
-
-        // Left chubby plush arm
-        rotate(degrees = leftArmAngle, pivot = Offset(cx - w * 0.25f, h * 0.48f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(plushHighlight, plushMid, plushShadow),
-                ),
-                topLeft = Offset(cx - w * 0.37f, h * 0.45f),
-                size = Size(w * 0.15f, h * 0.28f),
-                cornerRadius = CornerRadius(26f, 26f),
-            )
-        }
-        // Right chubby plush arm
-        rotate(degrees = rightArmAngle, pivot = Offset(cx + w * 0.25f, h * 0.48f)) {
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(plushHighlight, plushMid, plushShadow),
-                ),
-                topLeft = Offset(cx + w * 0.22f, h * 0.45f),
-                size = Size(w * 0.15f, h * 0.28f),
-                cornerRadius = CornerRadius(26f, 26f),
-            )
-        }
-
-        // 6. Recessed Rounded Cream Face Opening inside the Hood
-        val faceLeft = cx - w * 0.195f
-        val faceTop = h * 0.175f
-        val faceW = w * 0.39f
-        val faceH = h * 0.255f
-
-        // Inner hood shadow rim around the face opening for 3D plush depth
-        drawRoundRect(
-            color = Color(0xFF7D6040).copy(alpha = 0.55f),
-            topLeft = Offset(faceLeft - 2.dp.toPx(), faceTop - 2.dp.toPx()),
-            size = Size(faceW + 4.dp.toPx(), faceH + 4.dp.toPx()),
-            cornerRadius = CornerRadius(faceH * 0.48f, faceH * 0.48f),
-        )
-
-        // Warm creamy skin face pad
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFFFFF4E4),
-                    Color(0xFFF6DFC1),
-                    Color(0xFFE0BE96),
-                ),
-                center = Offset(cx, faceTop + faceH * 0.42f),
-                radius = faceW * 0.68f,
-            ),
-            topLeft = Offset(faceLeft, faceTop),
-            size = Size(faceW, faceH),
-            cornerRadius = CornerRadius(faceH * 0.46f, faceH * 0.46f),
-        )
-
-        // 7. Rosy Coral-Peach Cheek Blush (just like the reference image)
-        val cheekY = faceTop + faceH * 0.62f
-        drawOval(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFFE87A6B).copy(alpha = 0.62f),
-                    Color(0xFFE87A6B).copy(alpha = 0f),
-                ),
-                center = Offset(cx - faceW * 0.28f, cheekY),
-                radius = faceW * 0.18f,
-            ),
-            topLeft = Offset(cx - faceW * 0.44f, cheekY - faceH * 0.14f),
-            size = Size(faceW * 0.32f, faceH * 0.28f),
-        )
-        drawOval(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFFE87A6B).copy(alpha = 0.62f),
-                    Color(0xFFE87A6B).copy(alpha = 0f),
-                ),
-                center = Offset(cx + faceW * 0.28f, cheekY),
-                radius = faceW * 0.18f,
-            ),
-            topLeft = Offset(cx + faceW * 0.12f, cheekY - faceH * 0.14f),
-            size = Size(faceW * 0.32f, faceH * 0.28f),
-        )
-
-        // 8. Wide-Set Glossy Black Dot Eyes with Crisp White Catchlights + Tiny U-Smile
-        val lookShiftX = if (leanRight) 2.5f else -2.5f
-        val eyeY = faceTop + faceH * 0.46f
-        val leftEyeCenter = Offset(cx - faceW * 0.24f + lookShiftX, eyeY)
-        val rightEyeCenter = Offset(cx + faceW * 0.24f + lookShiftX, eyeY)
-        val eyeRadius = faceW * 0.068f
-
-        // Left glossy black dot eye
-        drawCircle(
-            color = Color(0xFF14110E),
-            radius = eyeRadius,
-            center = leftEyeCenter,
+            radius = 28.dp.toPx() * (0.9f + 0.18f * pulse),
+            center = pinCenter,
         )
         drawCircle(
             color = Color.White,
-            radius = eyeRadius * 0.36f,
-            center = Offset(leftEyeCenter.x - eyeRadius * 0.30f, leftEyeCenter.y - eyeRadius * 0.32f),
-        )
-
-        // Right glossy black dot eye
-        drawCircle(
-            color = Color(0xFF14110E),
-            radius = eyeRadius,
-            center = rightEyeCenter,
+            radius = 7.dp.toPx(),
+            center = pinCenter,
         )
         drawCircle(
-            color = Color.White,
-            radius = eyeRadius * 0.36f,
-            center = Offset(rightEyeCenter.x - eyeRadius * 0.30f, rightEyeCenter.y - eyeRadius * 0.32f),
+            color = Color(0xFF0A84FF),
+            radius = 4.8.dp.toPx(),
+            center = pinCenter,
         )
 
-        // Cute tiny curved U-smile right between the cheeks
-        val smileY = faceTop + faceH * 0.56f
-        val smileWidth = faceW * 0.13f
-        val smilePath = Path().apply {
-            moveTo(cx - smileWidth * 0.5f + lookShiftX, smileY)
-            quadraticTo(
-                cx + lookShiftX, smileY + faceH * 0.13f,
-                cx + smileWidth * 0.5f + lookShiftX, smileY,
+        // Soft bottom fade into the text panel
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color(0xFF23262F).copy(alpha = 0.88f)),
+                startY = h * 0.58f,
+                endY = h,
             )
-        }
-        drawPath(
-            path = smilePath,
-            color = Color(0xFF1A1512),
-            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
 
-private fun buildNeedleTokens(
+@Composable
+private fun BlurPopWord(
+    word: String,
+    style: TextStyle,
+    animateIn: Boolean,
+    supportsBlur: Boolean,
+) {
+    val reveal = remember { Animatable(if (animateIn) 0f else 1f) }
+    val density = LocalDensity.current.density
+
+    LaunchedEffect(Unit) {
+        if (animateIn) {
+            reveal.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    val p = reveal.value
+    val blurDp = if (supportsBlur) (1f - p) * 6.5f else 0f
+
+    BasicText(
+        text = word,
+        style = style,
+        color = { Color.White },
+        modifier = Modifier
+            .graphicsLayer {
+                alpha = p
+                val s = 0.86f + 0.14f * p
+                scaleX = s
+                scaleY = s
+                translationY = (1f - p) * 5f * density
+            }
+            .then(
+                if (supportsBlur && blurDp > 0.25f) {
+                    Modifier.blur(blurDp.dp, BlurredEdgeTreatment.Unbounded)
+                } else {
+                    Modifier
+                }
+            ),
+    )
+}
+
+private fun buildChatLyricItems(
     rows: List<VLine>,
     glosses: List<String?>,
     latinRows: List<VLine?>,
     latinFirst: Boolean,
-): List<NeedleToken> {
-    val result = ArrayList<NeedleToken>(rows.size * 6)
-    var idCounter = 0
+): List<ChatLyricItem> {
+    val items = ArrayList<ChatLyricItem>(rows.size)
+    var indexCounter = 0
 
     for (i in rows.indices) {
         val baseRow = rows[i]
@@ -721,46 +791,49 @@ private fun buildNeedleTokens(
             glosses.getOrNull(baseRow.origin)?.takeIf { it.isNotBlank() }
         }
 
-        val nextStartMs = rows.getOrNull(i + 1)?.timeMs ?: (activeRow.endMs + 1_200L)
-
-        if (activeRow.words.isNotEmpty()) {
-            for (wIdx in activeRow.words.indices) {
-                val w = activeRow.words[wIdx]
+        val nextStartMs = rows.getOrNull(i + 1)?.timeMs ?: (activeRow.endMs + 1_300L)
+        val slices = if (activeRow.words.isNotEmpty()) {
+            activeRow.words.mapNotNull { w ->
                 val clean = w.text.trim()
-                if (clean.isEmpty()) continue
-                result += NeedleToken(
-                    id = idCounter++,
-                    text = clean,
-                    subText = if (wIdx == 0) lineSub else null,
-                    startMs = w.startMs,
-                    endMs = w.endMs,
-                    seekMs = w.startMs,
-                )
+                if (clean.isEmpty()) null else ChatWordSlice(clean, w.startMs, w.endMs)
             }
         } else {
-            val words = activeRow.text.split(Regex("""\s+""")).filter { it.isNotBlank() }
-            if (words.isEmpty()) continue
-            val rawSpan = (nextStartMs - activeRow.timeMs).coerceIn(450L, 4_200L)
-            val weights = words.map { estimateSyllables(it).toFloat() }
+            val rawWords = activeRow.text.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (rawWords.isEmpty()) continue
+            val spanMs = (nextStartMs - activeRow.timeMs).coerceIn(450L, 4_200L)
+            val weights = rawWords.map { estimateSyllables(it).toFloat() }
             val totalWeight = weights.sum().coerceAtLeast(1f)
-
-            var cursorMs = activeRow.timeMs
-            for (wIdx in words.indices) {
-                val sliceMs = ((weights[wIdx] / totalWeight) * rawSpan).toLong()
-                val endMs = if (wIdx == words.lastIndex) activeRow.timeMs + rawSpan else cursorMs + sliceMs
-                result += NeedleToken(
-                    id = idCounter++,
-                    text = words[wIdx],
-                    subText = if (wIdx == 0) lineSub else null,
-                    startMs = cursorMs,
-                    endMs = maxOf(cursorMs + 110L, endMs),
-                    seekMs = activeRow.timeMs,
-                )
-                cursorMs = endMs
+            var cursor = activeRow.timeMs
+            rawWords.mapIndexed { wIdx, w ->
+                val sliceDuration = ((weights[wIdx] / totalWeight) * spanMs).toLong()
+                val end = if (wIdx == rawWords.lastIndex) activeRow.timeMs + spanMs else cursor + sliceDuration
+                val slice = ChatWordSlice(w, cursor, maxOf(cursor + 110L, end))
+                cursor = end
+                slice
             }
         }
+
+        if (slices.isEmpty()) continue
+
+        // Matches the clip's natural paired chat + featured Apple Maps card cadence
+        val kind = when (indexCounter % 5) {
+            0, 1 -> BubbleKind.OUTGOING_BLUE
+            2, 3 -> BubbleKind.INCOMING_DARK
+            else -> BubbleKind.MAPS_CARD
+        }
+
+        items += ChatLyricItem(
+            id = indexCounter,
+            text = activeRow.text,
+            subText = lineSub,
+            startMs = activeRow.timeMs,
+            endMs = nextStartMs,
+            kind = kind,
+            words = slices,
+        )
+        indexCounter++
     }
-    return result
+    return items
 }
 
 private fun estimateSyllables(word: String): Int {
