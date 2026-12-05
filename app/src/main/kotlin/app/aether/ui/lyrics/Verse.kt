@@ -13,7 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,7 +48,7 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun VerseLyrics(
+fun Verse(
     lines: List<LyricLine>,
     currentTimeMs: Long,
     onSeek: (Long) -> Unit,
@@ -72,7 +71,6 @@ fun VerseLyrics(
         }
     }
 
-    // Continuous subtle floating kinetic pulse for active lyrics
     val infiniteTransition = rememberInfiniteTransition(label = "needle_kinetic_wave")
     val floatPulse by infiniteTransition.animateFloat(
         initialValue = -2.5f,
@@ -116,7 +114,6 @@ fun VerseLyrics(
                 0f
             }
 
-            // 3D depth, tilt, scale & atmospheric blur per line
             val targetScale = when {
                 isActiveLine -> 1.04f
                 absDistance == 1 -> 0.90f
@@ -191,8 +188,8 @@ fun VerseLyrics(
                                 drawCircle(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.16f * glowPulse),
-                                            Color(0xFFD8E6FF).copy(alpha = 0.06f * glowPulse),
+                                            Color.White.copy(alpha = 0.18f * glowPulse),
+                                            Color(0xFFD8E6FF).copy(alpha = 0.07f * glowPulse),
                                             Color.Transparent
                                         ),
                                         center = Offset(size.width * 0.5f, size.height * 0.5f),
@@ -238,7 +235,6 @@ fun VerseLyrics(
                             val isWordSung = isPastLine ||
                                     (isActiveLine && lineProgress >= nextWordThreshold)
 
-                            // Spring pop + upward lift when word triggers
                             val wordPopScale by animateFloatAsState(
                                 targetValue = when {
                                     isWordActive -> 1.16f
