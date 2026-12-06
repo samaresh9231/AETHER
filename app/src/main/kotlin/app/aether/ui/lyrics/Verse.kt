@@ -11,7 +11,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +39,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,18 +48,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,17 +66,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
 // Quick toggles
 private const val ALTERNATE_BUBBLE_SIDES = true
-private const val ENABLE_AMBIENT_WATER_DROPS = true
-private const val ENABLE_BUBBLE_DROPLETS = true
-private const val ENABLE_LYRIC_SPLASH_RIPPLES = true
 private const val ENABLE_TYPING_INDICATOR = true
 private const val ENABLE_VIBE_EMOJIS = true
-private const val WATER_DROP_COUNT = 22
+
+// Handwritten italic font family
+private val HandwrittenFontFamily = FontFamily.Cursive
 
 // iMessage palette
 private val IMessageBlueTop = Color(0xFF28A1FF)
@@ -103,7 +97,7 @@ fun Verse(
 ) {
     val vLines = remember(lines) { VLine.of(lines) }
     val hasExplicitAlignment = remember(vLines) { vLines.any { it.alignEnd } }
-    val lineEmojis = remember(vLines) { buildSongLineEmojis(vLines) }
+    val lineEmojis = remember(vLines, glosses) { buildSongLineEmojis(vLines, glosses) }
     val listState = rememberLazyListState()
 
     var posMs by remember { mutableLongStateOf(positionNow()) }
@@ -167,10 +161,6 @@ fun Verse(
         }
     }
 
-    val activeAlignRight = remember(activeIndex, isRightForIndex) {
-        isRightForIndex(activeIndex)
-    }
-
     val showIntroTyping = ENABLE_TYPING_INDICATOR && playing && activeIndex < 0
     val nextIndex = activeIndex + 1
     val showNextTyping = remember(activeIndex, posMs, playing, vLines) {
@@ -187,299 +177,540 @@ fun Verse(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        if (ENABLE_AMBIENT_WATER_DROPS || ENABLE_LYRIC_SPLASH_RIPPLES) {
-            WaterDropsOverlay(
-                playing = playing,
-                activeIndex = activeIndex,
-                alignRight = activeAlignRight,
-                modifier = Modifier.fillMaxSize(),
-            )
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 140.dp,
+            bottom = 260.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (showIntroTyping) {
+            item(key = "intro_typing") {
+                TypingIndicatorRow(alignRight = isRightForIndex(0))
+            }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 140.dp,
-                bottom = 260.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (showIntroTyping) {
-                item(key = "intro_typing") {
-                    TypingIndicatorRow(alignRight = isRightForIndex(0))
-                }
-            }
+        itemsIndexed(
+            items = vLines,
+            key = { index, line -> "${index}_${line.timeMs}" },
+        ) { index, vLine ->
+            val isLineActive = index == activeIndex
+            val isPast = activeIndex >= 0 && index < activeIndex
+            val alignRight = isRightForIndex(index)
+            val nextStartMs = vLines.getOrNull(index + 1)?.timeMs
+            val gloss = glosses.getOrNull(index)?.takeIf { it.isNotBlank() }
+            val emoji = if (ENABLE_VIBE_EMOJIS) lineEmojis.getOrNull(index).orEmpty() else ""
 
-            itemsIndexed(
-                items = vLines,
-                key = { index, line -> "${index}_${line.timeMs}" },
-            ) { index, vLine ->
-                val isLineActive = index == activeIndex
-                val isPast = activeIndex >= 0 && index < activeIndex
-                val alignRight = isRightForIndex(index)
-                val nextStartMs = vLines.getOrNull(index + 1)?.timeMs
-                val gloss = glosses.getOrNull(index)?.takeIf { it.isNotBlank() }
-                val emoji = if (ENABLE_VIBE_EMOJIS) lineEmojis.getOrNull(index).orEmpty() else ""
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ChatBubbleLyricRow(
+                    vLine = vLine,
+                    nextStartMs = nextStartMs,
+                    gloss = gloss,
+                    emoji = emoji,
+                    posMs = posMs,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    alignRight = alignRight,
+                    latinFirst = latinFirst,
+                    onTap = {
+                        posMs = vLine.timeMs
+                        isFollowing = true
+                        onFollowing(true)
+                        onSeek(vLine.timeMs)
+                    },
+                )
 
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ChatBubbleLyricRow(
-                        index = index,
-                        vLine = vLine,
-                        nextStartMs = nextStartMs,
-                        gloss = gloss,
-                        emoji = emoji,
-                        posMs = posMs,
-                        playing = playing,
-                        isLineActive = isLineActive,
-                        isPast = isPast,
-                        alignRight = alignRight,
-                        latinFirst = latinFirst,
-                        onTap = {
-                            posMs = vLine.timeMs
-                            isFollowing = true
-                            onFollowing(true)
-                            onSeek(vLine.timeMs)
-                        },
-                    )
-
-                    if (isLineActive && showNextTyping && nextIndex in vLines.indices) {
-                        TypingIndicatorRow(alignRight = isRightForIndex(nextIndex))
-                    }
+                if (isLineActive && showNextTyping && nextIndex in vLines.indices) {
+                    TypingIndicatorRow(alignRight = isRightForIndex(nextIndex))
                 }
             }
         }
     }
 }
 
-// ---------- Music-Vibe Emoji Engine ----------
+// ---------- Full Android Vibe Emoji Engine (English + Hinglish + Hindi Devanagari) ----------
 
-private enum class SongVibe {
+private enum class SongMood {
     ROMANTIC,
     HEARTBREAK,
-    HYPE_PHONK,
-    CHILL_NIGHT,
-    UPLIFTING,
+    HYPE,
+    NIGHT_CHILL,
+    HAPPY_VIBES,
 }
 
-private data class EmojiRule(
-    val keywords: List<String>,
+private data class LyricEmojiCategory(
+    val mood: SongMood,
+    val exactWords: Set<String>,
+    val stems: List<String>,
     val emojis: List<String>,
 )
 
-private val LINE_EMOJI_RULES = listOf(
-    EmojiRule(
-        keywords = listOf(
-            "rain", "drop", "water", "ocean", "sea", "wave", "river", "storm", "wet", "drip",
-            "barish", "baarish", "barsaat", "boond", "paani", "pani", "samundar", "leher",
-        ),
-        emojis = listOf("🌧️", "💧", "🌊", "☔"),
-    ),
-    EmojiRule(
-        keywords = listOf(
-            "fire", "burn", "flame", "hot", "lit", "smoke", "spark", "heat", "blaze", "explode",
-            "aag", "jal", "jala", "shola", "dhua", "dhuan",
-        ),
-        emojis = listOf("🔥", "❤️‍🔥", "⚡", "💥"),
-    ),
-    EmojiRule(
-        keywords = listOf(
-            "cry", "tear", "broken", "hurt", "pain", "lonely", "alone", "empty", "scar", "bleed",
-            "gone", "leave", "left", "goodbye", "miss", "sorry", "lost", "sad", "ache", "drown",
-            "dard", "rona", "roya", "aasu", "aansu", "ansoo", "tanha", "tanhai", "akela", "akeli",
-            "toot", "tuta", "toota", "judai", "alvida", "bewafa", "zakhm", "khoya", "bichhad",
-        ),
-        emojis = listOf("💔", "🥀", "🥹", "🌧️", "🖤"),
-    ),
-    EmojiRule(
-        keywords = listOf(
-            "love", "heart", "baby", "darling", "honey", "sweet", "forever", "yours", "mine",
-            "soul", "crush", "adore", "hold", "hug", "kiss", "lips", "touch", "close",
+private val EMOJI_CATEGORIES = listOf(
+    // 1. Deep Love & Romance
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "love", "loved", "loving", "lover", "heart", "hearts", "baby", "babe", "darling",
+            "honey", "sweetheart", "forever", "yours", "mine", "soulmate", "crush", "adore",
+            "hug", "hugs", "kiss", "kisses", "lips", "embrace", "romance", "romantic", "cuddle",
             "pyar", "pyaar", "ishq", "dil", "jaan", "jaanu", "mohabbat", "sanam", "mehboob",
-            "tera", "tere", "teri", "mera", "mere", "meri", "tum", "tumse", "tumhe", "saath",
-            "gale", "chahat", "dhadkan", "haseen", "sohni", "sohniye", "heeriye", "mahi", "yaara",
+            "chahat", "dhadkan", "haseen", "sohni", "sohniye", "heeriye", "mahi", "yaara", "jaaneman",
+            "aashiqui", "ashiq", "humdum", "humsafar", "saajan", "piya", "sajna", "dildar",
+            "प्यार", "इश्क़", "इश्क", "दिल", "जान", "मोहब्बत", "सनम", "महबूब", "चाहत",
+            "धड़कन", "आशिकी", "हमसफर", "साजन", "पिया", "सजना", "हीरिये", "माही", "यारा",
         ),
-        emojis = listOf("❤️‍🔥", "💗", "💘", "🫂", "🫶", "💞"),
+        stems = listOf("love", "heart", "kiss", "darl", "roman", "pyar", "pyaa", "ishq", "mohabb", "chahat", "dhadk", "प्यार", "इश्", "मोहब्ब", "धड़क"),
+        emojis = listOf("❤️", "💖", "💗", "💓", "💞", "💕", "💘", "💝", "❤️‍🔥", "🫶", "😍", "🥰", "😘", "🫂", "💌", "💍", "🤍", "🩷", "💏", "💑"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "moon", "night", "midnight", "dark", "shadow", "late", "3am", "2am", "evening",
-            "raat", "raatein", "chaand", "chand", "chandni", "andhera", "shaam", "subah",
+    // 2. Heartbreak, Pain & Crying
+    LyricEmojiCategory(
+        mood = SongMood.HEARTBREAK,
+        exactWords = setOf(
+            "cry", "cries", "crying", "cried", "tear", "tears", "broken", "break", "broke",
+            "heartbreak", "hurt", "hurts", "hurting", "pain", "painful", "lonely", "alone",
+            "empty", "scar", "scars", "bleed", "bleeding", "goodbye", "bye", "farewell",
+            "miss", "missed", "missing", "sorry", "regret", "lost", "sad", "ache", "drown",
+            "shatter", "shattered", "leaving", "left", "gone", "betray", "cheated",
+            "dard", "rona", "roya", "royi", "rote", "aasu", "aansu", "ansoo", "tanha", "tanhai",
+            "akela", "akeli", "toota", "tooti", "tuta", "judai", "alvida", "bewafa", "zakhm",
+            "khoya", "bichhad", "udaas", "udas", "gham", "gam", "bikhar", "bikhra", "saza",
+            "दर्द", "रोना", "रोया", "आँसू", "आंसू", "तन्हा", "तन्हाई", "अकेला", "अकेली",
+            "टूटा", "टूटी", "जुदाई", "अलविदा", "बेवफा", "जख्म", "ज़ख्म", "खोया", "उदास", "गम", "ग़म", "बिखर",
         ),
-        emojis = listOf("🌙", "🌌", "🌃", "✨"),
+        stems = listOf("cry", "tear", "brok", "hurt", "pain", "lone", "miss", "sad", "shatt", "dard", "aans", "tanha", "toot", "bewaf", "zakhm", "दर्द", "आंसू", "आँसू", "तन्हा", "टूट", "जुदा", "बेवफ", "उदास"),
+        emojis = listOf("💔", "❤️‍🩹", "😢", "😭", "🥹", "😔", "😞", "😟", "😥", "😰", "🥀", "🖤", "🩹", "😿", "😣", "😖", "😫", "😩"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "star", "sky", "heaven", "galaxy", "space", "shine", "glow", "light", "bright", "sun",
-            "taare", "sitare", "aasman", "aasmaan", "roshni", "chamak", "suraj", "kiran",
+    // 3. Rain, Water, Ocean & Storms
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "rain", "raining", "rainy", "raindrop", "drop", "drops", "water", "ocean", "sea",
+            "wave", "waves", "river", "storm", "thunder", "lightning", "wet", "drip", "dripping",
+            "flood", "shore", "beach", "tide", "umbrella", "puddle", "splash", "mist", "fog",
+            "barish", "baarish", "barsaat", "barsat", "boond", "boondein", "paani", "pani",
+            "samundar", "samandar", "leher", "lehrein", "nadi", "toofan", "tufan", "bheega", "bheegi",
+            "बारिश", "बरसात", "बूंद", "बूँद", "पानी", "समंदर", "समुंदर", "लहर", "नदी", "तूफान", "तूफ़ान", "भीगा", "भीगी",
         ),
-        emojis = listOf("✨", "🌠", "🌟", "💫"),
+        stems = listOf("rain", "water", "ocean", "wave", "storm", "thund", "barish", "baarish", "barsa", "boond", "samund", "toofan", "बारिश", "बरसात", "समंद", "तूफ"),
+        emojis = listOf("🌧️", "💧", "💦", "🌊", "☔", "☂️", "⛈️", "🌩️", "🫧", "🐚", "🏝️", "⚓", "🌫️", "🐬"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "eye", "eyes", "look", "stare", "watch", "see", "sight", "vision", "blink",
-            "aankh", "aankhein", "ankh", "naina", "nazar", "nazrein", "dekh", "dekha", "dekhu",
+    // 4. Fire, Heat, Burn & Explosion
+    LyricEmojiCategory(
+        mood = SongMood.HYPE,
+        exactWords = setOf(
+            "fire", "burn", "burns", "burning", "burnt", "flame", "flames", "hot", "lit",
+            "smoke", "smoking", "spark", "sparks", "heat", "blaze", "explode", "explosion",
+            "ashes", "wildfire", "lava", "boom", "ignite", "spicy",
+            "aag", "jal", "jala", "jalta", "jalti", "shola", "sholay", "dhua", "dhuan", "chingari", "garmi",
+            "आग", "जल", "जला", "जलता", "शोला", "धुआं", "धुआँ", "चिंगारी", "गर्मी",
         ),
-        emojis = listOf("👀", "✨", "🥹", "💫"),
+        stems = listOf("fire", "burn", "flam", "smok", "spark", "blaz", "explod", "aag", "shola", "dhua", "आग", "जल", "शोल", "धुआ"),
+        emojis = listOf("🔥", "❤️‍🔥", "💥", "☄️", "🌋", "🧨", "🥵", "🌶️", "⚡", "🎇", "🎆"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "time", "clock", "wait", "moment", "second", "hour", "minute", "always", "never",
-            "pal", "waqt", "samay", "lamha", "lamhe", "intezaar", "intezar", "kal", "aaj",
+    // 5. Moon, Night, Midnight & Shadows
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "moon", "moonlight", "night", "nights", "midnight", "dark", "darkness", "shadow",
+            "shadows", "late", "3am", "2am", "4am", "evening", "dusk", "twilight", "eclipse",
+            "raat", "raatein", "ratein", "chaand", "chand", "chandni", "andhera", "andheri",
+            "shaam", "sham", "saanjh", "sanjh", "saya", "saaya", "parchai", "parchhai",
+            "रात", "रातें", "चाँद", "चांद", "चांदनी", "अंधेरा", "अँधेरा", "शाम", "साया", "परछाई",
         ),
-        emojis = listOf("⏳", "🕰️", "💫", "♾️"),
+        stems = listOf("moon", "night", "dark", "shado", "raat", "chaand", "chand", "andher", "shaam", "रात", "चांद", "चाँद", "अंधेर", "शाम"),
+        emojis = listOf("🌙", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘", "🌚", "🌝", "🌌", "🌃", "🌆", "🌉", "🕯️", "🌑", "🦉"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "car", "drive", "ride", "road", "highway", "fast", "speed", "wheel", "street", "city",
-            "gaadi", "gaddi", "rasta", "raasta", "sadak", "shehar", "safar", "manzil",
+    // 6. Stars, Sky, Sun, Glow & Light
+    LyricEmojiCategory(
+        mood = SongMood.HAPPY_VIBES,
+        exactWords = setOf(
+            "star", "stars", "sky", "skies", "heaven", "galaxy", "universe", "space", "cosmos",
+            "shine", "shines", "shining", "glow", "glowing", "light", "lights", "bright",
+            "sun", "sunshine", "sunlight", "sunrise", "sunset", "morning", "dawn", "rainbow", "sparkle",
+            "taare", "tare", "sitare", "sitara", "aasman", "aasmaan", "asman", "roshni", "chamak",
+            "suraj", "sooraj", "kiran", "subah", "savera", "ujala", "jhilmil", "falak",
+            "तारे", "सितारे", "आसमान", "रोशनी", "चमक", "सूरज", "किरण", "सुबह", "सवेरा", "उजाला", "फलक",
         ),
-        emojis = listOf("🏎️", "🛣️", "🌆", "💨"),
+        stems = listOf("star", "galax", "shin", "glow", "bright", "sun", "sparkl", "sitar", "aasma", "roshn", "chamak", "suraj", "सितार", "आसमान", "रोशन", "सूरज"),
+        emojis = listOf("✨", "⭐", "🌟", "💫", "🌠", "☀️", "🌤️", "🌅", "🌄", "🌇", "🌈", "🔆", "💡", "🪩"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "music", "song", "beat", "bass", "dance", "club", "party", "vibe", "rhythm", "sound",
-            "sing", "voice", "melody", "tempo", "drop",
-            "gaana", "sangeet", "naach", "nach", "dhun", "aawaz", "awaaz", "mehfil",
+    // 7. Eyes, Gaze & Looking
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "eye", "eyes", "look", "looks", "looking", "stare", "staring", "watch", "watching",
+            "see", "seeing", "sight", "vision", "blink", "glance", "wink", "gaze",
+            "aankh", "aankhein", "ankh", "ankhein", "naina", "nain", "nazar", "nazrein",
+            "dekh", "dekha", "dekhu", "dekhna", "palkein", "kajal", "kaajal", "surma",
+            "आँख", "आंख", "आँखें", "आंखें", "नैना", "नैन", "नजर", "नज़र", "नज़रें", "देख", "देखा", "पलकें", "काजल",
         ),
-        emojis = listOf("🎧", "🪩", "🎶", "🔊"),
+        stems = listOf("eye", "star", "look", "watch", "aankh", "ankh", "nain", "nazar", "dekh", "kajal", "आँख", "आंख", "नैन", "नजर", "नज़र", "देख", "काजल"),
+        emojis = listOf("👀", "👁️", "🥹", "😍", "🫣", "😉", "😌", "🥺", "🤩", "😏", "✨"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "king", "queen", "crown", "money", "cash", "rich", "gold", "diamond", "flex", "boss",
-            "win", "champion", "power", "empire", "drip", "beast", "legend", "war", "fight",
-            "raja", "rani", "paisa", "sona", "jeet", "shaan", "sher", "taqat",
+    // 8. Smile, Laugh & Pure Joy
+    LyricEmojiCategory(
+        mood = SongMood.HAPPY_VIBES,
+        exactWords = setOf(
+            "smile", "smiles", "smiling", "laugh", "laughs", "laughing", "happy", "happiness",
+            "joy", "joyful", "cheer", "glad", "bliss", "fun", "funny", "giggle", "awesome",
+            "muskaan", "muskan", "muskurana", "hasi", "hansi", "hasna", "khushi", "khush", "masti", "maza",
+            "मुस्कान", "मुस्कुराना", "हंसी", "हँसी", "खुशी", "ख़ुशी", "खुश", "मस्ती", "मज़ा",
         ),
-        emojis = listOf("👑", "💎", "💸", "⚡", "🦁"),
+        stems = listOf("smil", "laugh", "happ", "joy", "musk", "hasi", "hansi", "khush", "मुस्क", "हंसी", "हँसी", "खुश", "ख़ुश"),
+        emojis = listOf("😊", "😁", "😄", "😃", "😀", "😆", "😂", "🤣", "😇", "🥳", "🤩", "😋", "🤗", "🙌", "👏"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "cold", "ice", "freeze", "frozen", "snow", "winter", "chill", "wind", "breeze",
-            "thand", "thanda", "barf", "hawa", "hawayein", "sardi", "mausam",
+    // 9. Flowers, Butterflies & Nature
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "rose", "roses", "flower", "flowers", "bloom", "blooming", "petal", "petals",
+            "garden", "spring", "butterfly", "butterflies", "leaf", "leaves", "tree", "trees",
+            "forest", "woods", "mountain", "mountains", "valley", "nature", "green", "autumn",
+            "phool", "phul", "gulab", "gulaab", "kali", "bagh", "baag", "bahar", "bahaar",
+            "titli", "patte", "ped", "pahad", "pahaad", "wadi", "vaadi", "khushboo", "khushbu", "mahak",
+            "फूल", "गुलाब", "कली", "बाग", "बहार", "तितली", "पत्ते", "पेड़", "पहाड़", "वादी", "खुशबू", "महक",
         ),
-        emojis = listOf("❄️", "🧊", "🌬️", "🫧"),
+        stems = listOf("rose", "flow", "bloom", "butterfl", "gard", "mount", "phool", "gulab", "bahar", "titli", "khushb", "फूल", "गुलाब", "तितल", "बहार", "खुशबू"),
+        emojis = listOf("🌹", "🌷", "🌸", "🌺", "🌻", "🌼", "💐", "🪷", "🪻", "🦋", "🍃", "🌿", "🍀", "🌱", "🌳", "🌴", "🍁", "🍂"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "dream", "sleep", "cloud", "float", "fly", "wing", "high", "free", "magic", "wonder",
-            "khwaab", "khwab", "sapna", "sapne", "baadal", "badal", "udna", "udd", "aazad", "jadu",
+    // 10. Music, Rhythm, Dance & Party
+    LyricEmojiCategory(
+        mood = SongMood.HAPPY_VIBES,
+        exactWords = setOf(
+            "music", "song", "songs", "beat", "beats", "bass", "dance", "dancing", "dancer",
+            "club", "party", "vibe", "vibes", "rhythm", "sound", "sing", "singing", "singer",
+            "voice", "melody", "tempo", "dj", "stage", "concert", "guitar", "piano", "drum",
+            "lyrics", "tune", "chorus", "speaker", "volume", "groove",
+            "gaana", "gana", "sangeet", "naach", "nach", "nachna", "dhun", "aawaz", "awaaz",
+            "mehfil", "jashn", "dhol", "taal", "sur", "raag", "geet", "saaz",
+            "गाना", "संगीत", "नाच", "धुन", "आवाज़", "आवाज", "महफ़िल", "महफिल", "जश्न", "ढोल", "ताल", "सुर", "गीत", "साज़",
         ),
-        emojis = listOf("💭", "☁️", "🕊️", "🪄", "✨"),
+        stems = listOf("music", "song", "danc", "part", "sing", "melod", "guit", "pian", "gaana", "sangeet", "naach", "awaaz", "mehfil", "गाना", "संगीत", "नाच", "आवा"),
+        emojis = listOf("🎵", "🎶", "🎧", "🎤", "🎸", "🎹", "🥁", "🎷", "🎺", "🎻", "🪩", "🎉", "🎊", "💃", "🕺", "🔊", "📻", "🎙️"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "call", "phone", "text", "message", "talk", "tell", "say", "whisper", "word", "name",
-            "baat", "baatein", "naam", "pukaar", "bol", "sun", "suno", "kaha",
+    // 11. Cars, Bikes, Speed, Road & Travel
+    LyricEmojiCategory(
+        mood = SongMood.HYPE,
+        exactWords = setOf(
+            "car", "cars", "drive", "driving", "ride", "riding", "road", "roads", "highway",
+            "fast", "speed", "wheel", "wheels", "street", "streets", "city", "town", "bike",
+            "motorcycle", "drift", "race", "racing", "flight", "plane", "train", "journey", "trip",
+            "gaadi", "gaddi", "gadi", "rasta", "raasta", "sadak", "shehar", "shahar", "safar",
+            "manzil", "raahi", "rahi", "musafir", "gali", "galiyan", "tez",
+            "गाड़ी", "रास्ता", "सड़क", "शहर", "सफर", "सफ़र", "मंज़िल", "मंजिल", "मुसाफिर", "गली", "गलियां", "तेज़",
         ),
-        emojis = listOf("💬", "📱", "🗣️", "✨"),
+        stems = listOf("driv", "rid", "road", "highw", "speed", "stree", "race", "journ", "gaad", "gadd", "raast", "safar", "manzil", "musaf", "गाड़ी", "रास्त", "सफर", "मंजिल", "मुसाफ"),
+        emojis = listOf("🏎️", "🚗", "🚙", "🏍️", "🛵", "🛣️", "🚦", "🌆", "🏙️", "✈️", "🛫", "🚂", "🚢", "🗺️", "🧭", "💨", "🌍"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "angel", "god", "pray", "bless", "fate", "destiny", "soul", "spirit",
-            "khuda", "rab", "rabba", "dua", "duaa", "kismat", "qismat", "naseeb", "farishta",
+    // 12. King, Queen, Flex, Money & Luxury
+    LyricEmojiCategory(
+        mood = SongMood.HYPE,
+        exactWords = setOf(
+            "king", "queen", "crown", "throne", "money", "cash", "rich", "wealth", "gold",
+            "golden", "diamond", "diamonds", "ice", "flex", "boss", "win", "winner", "winning",
+            "champion", "power", "empire", "drip", "legend", "royal", "luxury", "famous", "fame",
+            "million", "billion", "gucci", "rolex", "level", "top", "goat",
+            "raja", "rani", "badshah", "baadshah", "paisa", "paise", "sona", "heera", "jeet",
+            "shaan", "sher", "taqat", "takat", "daulat", "shohrat", "sultan", "nawabi", "swag",
+            "राजा", "रानी", "बादशाह", "पैसा", "पैसे", "सोना", "हीरा", "जीत", "शान", "शेर", "ताकत", "दौलत", "शोहरत", "सुल्तान",
         ),
-        emojis = listOf("🪽", "🙏", "✨", "🤍"),
+        stems = listOf("king", "queen", "crown", "money", "gold", "diam", "boss", "champ", "legen", "royal", "badsh", "paisa", "daulat", "sultan", "बादश", "पैस", "दौलत", "सुल्तान"),
+        emojis = listOf("👑", "💎", "💍", "💸", "💰", "💵", "💳", "🏆", "🥇", "🎖️", "🕶️", "😎", "🦁", "🦅", "💯", "🔝", "🥂"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "devil", "demon", "toxic", "danger", "killer", "blood", "ghost", "crazy", "mad", "wild",
-            "zeher", "pagal", "deewana", "deewani", "junoon", "nasha", "nashila", "shaitan",
+    // 13. Devil, Toxic, Wild, Crazy, Dark Attitude
+    LyricEmojiCategory(
+        mood = SongMood.HYPE,
+        exactWords = setOf(
+            "devil", "demon", "toxic", "poison", "danger", "dangerous", "killer", "kill",
+            "blood", "ghost", "crazy", "mad", "wild", "savage", "monster", "villain", "hell",
+            "chaos", "psycho", "insane", "angry", "rage", "hate", "revenge", "enemy", "curse",
+            "zeher", "zahar", "pagal", "paagal", "deewana", "deewani", "diwana", "junoon",
+            "nasha", "nashila", "shaitan", "khatra", "khatarnak", "khoon", "dushman", "badla", "gussa", "tabahi",
+            "ज़हर", "जहर", "पागल", "दीवाना", "दीवानी", "जुनून", "नशा", "शैतान", "खतरा", "खून", "दुश्मन", "बदला", "गुस्सा", "तबाही",
         ),
-        emojis = listOf("😈", "🖤", "🌪️", "⚡"),
+        stems = listOf("devil", "demon", "toxic", "pois", "dang", "kill", "craz", "savag", "monst", "vill", "pagal", "deewan", "junoon", "nasha", "shait", "पागल", "दीवान", "जुनून", "शैतान", "खतर"),
+        emojis = listOf("😈", "👿", "💀", "☠️", "👻", "🤡", "🃏", "🌪️", "🐍", "🦂", "🕷️", "🖤", "🩸", "⛓️", "💣", "😤", "😡", "🤯", "🤪"),
     ),
-    EmojiRule(
-        keywords = listOf(
-            "smile", "laugh", "happy", "joy", "rose", "flower", "bloom", "beautiful", "pretty",
-            "muskaan", "muskan", "hasi", "khushi", "phool", "gulab", "khubsurat", "sundar",
+    // 14. Dreams, Clouds, Flying & Magic
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "dream", "dreams", "dreaming", "sleep", "sleeping", "asleep", "cloud", "clouds",
+            "float", "floating", "fly", "flying", "wing", "wings", "high", "free", "freedom",
+            "magic", "magical", "wonder", "fantasy", "fairy", "wish", "wishes", "imagine", "breeze", "wind",
+            "khwaab", "khwab", "sapna", "sapne", "neend", "nind", "baadal", "badal", "udna",
+            "udd", "udaan", "pankh", "aazad", "azad", "aazadi", "jadu", "jaadu", "hawa", "hawayein", "pari",
+            "ख़्वाब", "ख्वाब", "सपना", "सपने", "नींद", "बादल", "उड़ना", "उड़ान", "पंख", "आज़ाद", "आजाद", "जादू", "हवा", "हवाएं", "परी",
         ),
-        emojis = listOf("🌹", "😊", "🌸", "✨"),
+        stems = listOf("dream", "sleep", "cloud", "float", "wing", "free", "magic", "khwa", "sapn", "neend", "baad", "udaa", "aaza", "jaad", "ख्वाब", "ख़्वाब", "सपन", "बादल", "उड़", "आजाद", "आज़ाद", "जादू"),
+        emojis = listOf("💭", "💤", "😴", "☁️", "⛅", "🕊️", "🦅", "🪽", "🎈", "🪁", "🪄", "🔮", "🦄", "🧚", "🌬️"),
+    ),
+    // 15. Cold, Ice, Snow & Winter
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "cold", "colder", "ice", "icy", "freeze", "freezing", "frozen", "snow", "snowing",
+            "winter", "chill", "chilly", "frost", "shiver", "numb",
+            "thand", "thanda", "thandi", "barf", "baraf", "sardi", "sard", "mausam", "kohra", "dhund",
+            "ठंड", "ठंडा", "ठंडी", "बर्फ", "बर्फ़", "सर्दी", "सर्द", "मौसम", "कोहरा", "धुंध",
+        ),
+        stems = listOf("cold", "freez", "froz", "snow", "wint", "chill", "frost", "thand", "barf", "sard", "ठंड", "बर्फ", "सर्द"),
+        emojis = listOf("❄️", "🧊", "🥶", "☃️", "⛄", "🌨️", "🌬️", "🏔️", "🫧", "🩵", "🤍"),
+    ),
+    // 16. Time, Waiting, Clock & Memories
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "time", "clock", "wait", "waiting", "moment", "moments", "second", "seconds",
+            "hour", "hours", "minute", "minutes", "always", "never", "yesterday", "tomorrow",
+            "today", "memory", "memories", "remember", "past", "future", "forever", "eternity", "story",
+            "pal", "waqt", "wakt", "samay", "lamha", "lamhe", "intezaar", "intezar", "kal",
+            "aaj", "yaad", "yaadein", "yadein", "kahani", "kahaani", "daastan", "dastan", "umr", "umar", "zindagi",
+            "पल", "वक़्त", "वक्त", "समय", "लम्हा", "लम्हे", "इंतज़ार", "इंतजार", "कल", "आज", "याद", "यादें", "कहानी", "दास्तान", "ज़िंदगी", "जिंदगी",
+        ),
+        stems = listOf("time", "clock", "wait", "momen", "memor", "remem", "waqt", "lamh", "intez", "yaad", "kahan", "zindag", "वक़्त", "वक्त", "लम्ह", "इंतज", "याद", "कहान", "ज़िंदग", "जिंदग"),
+        emojis = listOf("⏳", "⌛", "⏰", "🕰️", "⏱️", "♾️", "📸", "🎞️", "📖", "📝", "🔄"),
+    ),
+    // 17. Phone, Call, Text, Words & Secrets
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "call", "calling", "phone", "text", "texting", "message", "talk", "talking",
+            "tell", "say", "saying", "whisper", "word", "words", "name", "secret", "secrets",
+            "ring", "reply", "seen", "chat", "listen", "hear", "silence", "quiet",
+            "baat", "baatein", "batein", "naam", "pukaar", "pukar", "bol", "bolo", "sun",
+            "suno", "kaha", "kehna", "raaz", "raz", "khamosh", "khamoshi", "chup", "alfaz", "alfaaz", "lafz",
+            "बात", "बातें", "नाम", "पुकार", "बोल", "सुन", "सुनो", "कहना", "राज़", "राज", "खामोश", "खामोशी", "चुप", "अल्फ़ाज़", "लफ़्ज़",
+        ),
+        stems = listOf("call", "phon", "text", "messag", "talk", "whisp", "secr", "baat", "puka", "khamo", "alfaa", "बात", "पुकार", "खामोश", "अल्फ़"),
+        emojis = listOf("💬", "📱", "📞", "☎️", "💌", "📩", "🗣️", "🤫", "🤐", "👂", "🔔"),
+    ),
+    // 18. Angel, God, Prayer, Soul & Destiny
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "angel", "angels", "god", "lord", "pray", "prayer", "praying", "bless", "blessed",
+            "blessing", "fate", "destiny", "soul", "spirit", "miracle", "faith", "believe", "halo", "karma",
+            "khuda", "rab", "rabb", "rabba", "dua", "duaa", "duaayein", "kismat", "qismat",
+            "naseeb", "farishta", "ishwar", "bhagwan", "maula", "ibadat", "ibaadat", "rooh", "ruh", "mannat", "sajda",
+            "खुदा", "ख़ुदा", "रब", "रब्बा", "दुआ", "किस्मत", "क़िस्मत", "नसीब", "फरिश्ता", "भगवान", "मौला", "इबादत", "रूह", "मन्नत", "सजदा",
+        ),
+        stems = listOf("angel", "pray", "bless", "destin", "miracl", "khuda", "rabba", "kismat", "qismat", "naseeb", "ibada", "mannat", "sajda", "खुदा", "ख़ुदा", "किस्म", "नसीब", "इबाद", "मन्नत"),
+        emojis = listOf("🪽", "🙏", "👼", "😇", "✨", "🕊️", "🕯️", "🧿", "🪬", "🤍", "🌟"),
+    ),
+    // 19. Drinks, Coffee, Wine & Late-Night Hangout
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "wine", "drink", "drinks", "drinking", "drunk", "bottle", "glass", "champagne",
+            "whiskey", "vodka", "beer", "bar", "cheers", "coffee", "tea", "cup", "sip", "toast",
+            "sharab", "sharaab", "jaam", "jam", "paimana", "chai", "peena", "piya", "madhosh", "behosh",
+            "शराब", "जाम", "पैमाना", "चाय", "पीना", "मदहोश",
+        ),
+        stems = listOf("wine", "drink", "drunk", "bottl", "champag", "whisk", "coff", "sharab", "sharaab", "madhos", "शराब", "मदहोश"),
+        emojis = listOf("🍷", "🥂", "🍸", "🍹", "🥃", "🍺", "🍾", "☕", "🍵", "🧋", "💨"),
+    ),
+    // 20. Hands, Touch, Promise & Holding On
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "hand", "hands", "touch", "touching", "hold", "holding", "finger", "fingers",
+            "promise", "swear", "trust", "together", "side", "close", "closer", "near", "hug",
+            "haath", "hath", "haathon", "hathon", "chhuna", "chhua", "thama", "thaam", "wada",
+            "waada", "kasam", "qasam", "bharosa", "saath", "sath", "kareeb", "qareeb", "paas", "gale",
+            "हाथ", "हाथों", "छूना", "थाम", "वादा", "कसम", "क़सम", "भरोसा", "साथ", "करीब", "क़रीब", "पास", "गले",
+        ),
+        stems = listOf("hand", "touch", "hold", "promis", "togeth", "haath", "waada", "kasam", "bharos", "karee", "हाथ", "वादा", "कसम", "भरोस", "करीब"),
+        emojis = listOf("🤝", "🤞", "🫶", "🫂", "🙌", "👏", "🤙", "✌️", "🤟", "🤌", "🤍"),
+    ),
+    // 21. War, Fight, Hustle, Grind & Strength
+    LyricEmojiCategory(
+        mood = SongMood.HYPE,
+        exactWords = setOf(
+            "war", "fight", "fighting", "battle", "soldier", "warrior", "strong", "stronger",
+            "strength", "hustle", "grind", "rise", "rising", "conquer", "victory", "unstoppable",
+            "bullet", "gun", "sword", "shield", "target", "beast", "wolf", "tiger", "lion", "fearless",
+            "jang", "jung", "ladai", "ladaai", "himmat", "hosla", "hausla", "junoon", "mehnat",
+            "yoddha", "shikar", "shikaar", "nishana", "goli", "bandook", "talwar", "baazi",
+            "जंग", "लड़ाई", "हिम्मत", "हौसला", "मेहनत", "योद्धा", "शिकार", "निशाना", "गोली", "बंदूक", "तलवार", "बाज़ी",
+        ),
+        stems = listOf("fight", "battl", "warri", "stron", "hustl", "grind", "victo", "fearl", "himmat", "hausl", "mehnat", "bandook", "लड़ाई", "हिम्मत", "हौसल", "मेहनत"),
+        emojis = listOf("⚔️", "🛡️", "🥊", "🏹", "🎯", "💪", "🦾", "🦁", "🐺", "🦅", "🚀", "🏁", "🏆", "🔥", "⚡"),
+    ),
+    // 22. Shy, Flirt, Cute & Playful
+    LyricEmojiCategory(
+        mood = SongMood.ROMANTIC,
+        exactWords = setOf(
+            "shy", "blush", "blushing", "cute", "pretty", "beautiful", "gorgeous", "angel",
+            "sweet", "sugar", "candy", "chocolate", "cherry", "strawberry", "flirt", "tease",
+            "charm", "magic", "crush", "butterflies", "melt", "melting",
+            "sharma", "sharm", "sharmili", "pyari", "pyaari", "khubsurat", "khoobsurat",
+            "sundar", "ada", "adaayein", "nakhra", "nakhre", "meetha", "meethi", "chori", "ishara",
+            "शर्म", "शर्मा", "प्यारी", "खूबसूरत", "ख़ूबसूरत", "सुंदर", "अदा", "नखरे", "नखरा", "मीठा", "मीठी", "इशारा",
+        ),
+        stems = listOf("blush", "cute", "prett", "beaut", "gorge", "sweet", "flirt", "sharm", "khubsu", "khoobsu", "nakhra", "nakhr", "खूबसूर", "सुंदर", "नखर"),
+        emojis = listOf("🫣", "🤭", "😳", "🥺", "🫠", "😏", "😉", "😜", "🥰", "💓", "🎀", "🧸", "🍓", "🍒", "🍯", "🌸"),
+    ),
+    // 23. Confused, Overthinking, Dizzy & Mind-blown
+    LyricEmojiCategory(
+        mood = SongMood.NIGHT_CHILL,
+        exactWords = setOf(
+            "mind", "head", "think", "thinking", "overthink", "thought", "thoughts", "confused",
+            "dizzy", "spinning", "spiral", "blur", "blurry", "numb", "stuck", "trapped", "question",
+            "why", "what", "how", "maybe", "wonder", "doubt", "maze",
+            "dimag", "dimaag", "soch", "socha", "sochta", "uljhan", "uljha", "paheli", "sawal",
+            "sawaal", "kyun", "kyu", "kaise", "kahan", "bhool", "bhula", "khayal", "khayaal",
+            "दिमाग", "सोच", "उलझन", "पहेली", "सवाल", "क्यों", "कैसे", "कहाँ", "भूल", "ख़याल", "ख्याल",
+        ),
+        stems = listOf("think", "though", "confus", "dizz", "spinn", "quest", "dimaa", "uljh", "sawa", "khayaa", "दिमाग", "उलझ", "सवाल", "खयाल", "ख़याल"),
+        emojis = listOf("😵‍💫", "🤯", "🤔", "😶‍🌫️", "🫥", "🫤", "😕", "🙃", "🌀", "💭", "❓"),
+    ),
+    // 24. Home, Friends, Family & Squad
+    LyricEmojiCategory(
+        mood = SongMood.HAPPY_VIBES,
+        exactWords = setOf(
+            "home", "house", "room", "door", "window", "friend", "friends", "homie", "homies",
+            "bro", "brother", "sister", "family", "crew", "squad", "gang", "team", "people",
+            "ghar", "kamra", "darwaza", "khidki", "dost", "dosti", "yaar", "yaari", "bhai",
+            "apne", "apna", "parivar", "duniya", "jag",
+            "घर", "कमरा", "दरवाज़ा", "खिड़की", "दोस्त", "दोस्ती", "यार", "यारी", "भाई", "अपने", "परिवार", "दुनिया",
+        ),
+        stems = listOf("home", "hous", "frien", "famil", "squad", "dost", "yaar", "pariv", "duniy", "दोस्त", "यारी", "परिवार", "दुनिया"),
+        emojis = listOf("🏠", "🏡", "🫂", "👯", "🫶", "🤝", "🤜", "🤛", "🌍", "❤️", "🎉"),
+    ),
+    // 25. Colors, Paint, Aesthetic & Vibes
+    LyricEmojiCategory(
+        mood = SongMood.HAPPY_VIBES,
+        exactWords = setOf(
+            "color", "colors", "colour", "colours", "paint", "red", "blue", "black", "white",
+            "pink", "purple", "green", "yellow", "silver", "neon", "art", "picture", "frame", "mirror",
+            "rang", "rangeen", "laal", "lal", "neela", "nila", "kala", "kaala", "safed", "gulabi",
+            "tasveer", "tasvir", "aaina", "aina", "sheesha", "shisha", "chaandi", "chandi",
+            "रंग", "रंगीन", "लाल", "नीला", "काला", "सफेद", "गुलाबी", "तस्वीर", "आईना", "शीशा", "चांदी",
+        ),
+        stems = listOf("colo", "paint", "pictu", "mirro", "rang", "gulab", "tasve", "aaina", "sheesh", "रंग", "तस्वीर", "आईन", "शीश"),
+        emojis = listOf("🌈", "🎨", "🔮", "🪩", "✨", "💫", "🫧", "🦋", "🪞", "🖼️", "💙", "💜", "🩷", "🩵", "🖤", "🤍"),
     ),
 )
 
-private val VIBE_FALLBACK_POOLS: Map<SongVibe, List<String>> = mapOf(
-    SongVibe.ROMANTIC to listOf("💗", "✨", "🫶", "🌹", "💫", "🤍", "💘"),
-    SongVibe.HEARTBREAK to listOf("🥀", "💔", "🌧️", "🖤", "🥹", "🌙", "💧"),
-    SongVibe.HYPE_PHONK to listOf("🔥", "⚡", "😈", "💎", "🔊", "👑", "💥"),
-    SongVibe.CHILL_NIGHT to listOf("🌙", "✨", "🌌", "🎧", "🫧", "🌊", "💭"),
-    SongVibe.UPLIFTING to listOf("✨", "🌟", "🕊️", "🎶", "💫", "🌈", "🫶"),
+private val MOOD_FALLBACK_POOLS: Map<SongMood, List<String>> = mapOf(
+    SongMood.ROMANTIC to listOf("❤️", "💖", "💗", "💕", "💘", "🫶", "🥰", "😍", "🌹", "🦋", "✨", "🤍", "🩷", "💌", "🫂"),
+    SongMood.HEARTBREAK to listOf("💔", "❤️‍🩹", "😢", "🥹", "😔", "🥀", "🖤", "🌧️", "💧", "🌙", "🌫️", "🕯️", "💭", "⏳"),
+    SongMood.HYPE to listOf("🔥", "⚡", "💥", "👑", "💎", "😎", "😈", "🚀", "🏆", "💯", "🦁", "🏎️", "🔊", "🪩", "🎯"),
+    SongMood.NIGHT_CHILL to listOf("🌙", "✨", "⭐", "🌟", "🌌", "🌃", "🌊", "🫧", "☁️", "💭", "🎧", "🕊️", "🦋", "💫", "🔮"),
+    SongMood.HAPPY_VIBES to listOf("🎵", "🎶", "🎧", "✨", "😊", "🥳", "🎉", "🌸", "🌺", "☀️", "🌈", "🦋", "💫", "🪩", "🫶"),
 )
 
-private fun detectSongVibe(vLines: List<VLine>): SongVibe {
-    var romantic = 0
-    var heartbreak = 0
-    var hype = 0
-    var chill = 0
-    var uplifting = 0
+// Keeps English, Hinglish, Devanagari letters + matras, and digits intact
+private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}]")
+private val WHITESPACE_REGEX = Regex("\\s+")
 
-    val fullText = vLines.joinToString(" ") { it.text.lowercase() }
-    val tokens = fullText.split(Regex("[^a-z0-9']+")).filter { it.isNotEmpty() }
+private fun extractNormalizedWords(text: String): List<String> =
+    text.lowercase()
+        .split(WHITESPACE_REGEX)
+        .map { it.replace(NON_WORD_REGEX, "") }
+        .filter { it.isNotEmpty() }
 
-    for (token in tokens) {
-        when (token) {
-            "love", "heart", "baby", "kiss", "forever", "pyar", "pyaar", "ishq", "dil", "jaan",
-            "mohabbat", "sanam", "heeriye", "haseen", "chahat", "dhadkan",
-            -> romantic += 2
-
-            "cry", "tears", "broken", "pain", "lonely", "gone", "goodbye", "miss", "sad",
-            "dard", "rona", "aasu", "aansu", "tanha", "toota", "judai", "alvida", "bewafa",
-            -> heartbreak += 2
-
-            "fire", "burn", "king", "flex", "bass", "club", "party", "money", "boss", "beast",
-            "war", "ride", "fast", "drip", "toxic", "devil", "crazy", "wild", "nasha", "junoon",
-            -> hype += 2
-
-            "night", "moon", "rain", "ocean", "dream", "cloud", "slow", "cold", "breeze", "vibe",
-            "raat", "chaand", "chand", "barish", "baarish", "khwaab", "sapne", "hawa", "shaam",
-            -> chill += 2
-
-            "shine", "rise", "fly", "light", "sun", "smile", "happy", "hope", "free", "magic",
-            "khushi", "muskaan", "roshni", "aasman", "jeet", "aazad",
-            -> uplifting += 2
+private fun scoreLineAgainstCategory(
+    words: List<String>,
+    joinedLine: String,
+    category: LyricEmojiCategory,
+): Int {
+    var score = 0
+    for (w in words) {
+        if (w in category.exactWords) {
+            score += 5
+        } else if (w.length >= 3 && category.stems.any { stem -> w.startsWith(stem) || w.contains(stem) }) {
+            score += 2
         }
     }
-
-    return listOf(
-        SongVibe.ROMANTIC to romantic,
-        SongVibe.HEARTBREAK to heartbreak,
-        SongVibe.HYPE_PHONK to hype,
-        SongVibe.CHILL_NIGHT to chill,
-        SongVibe.UPLIFTING to uplifting,
-    ).maxByOrNull { it.second }?.takeIf { it.second > 0 }?.first ?: SongVibe.CHILL_NIGHT
+    if (score == 0 && joinedLine.length >= 4) {
+        for (w in category.exactWords) {
+            if (w.length >= 4 && joinedLine.contains(w)) {
+                score += 1
+            }
+        }
+    }
+    return score
 }
 
-private fun buildSongLineEmojis(vLines: List<VLine>): List<String> {
+private fun detectDominantMood(vLines: List<VLine>, glosses: List<String?>): SongMood {
+    val totals = mutableMapOf(
+        SongMood.ROMANTIC to 0,
+        SongMood.HEARTBREAK to 0,
+        SongMood.HYPE to 0,
+        SongMood.NIGHT_CHILL to 0,
+        SongMood.HAPPY_VIBES to 0,
+    )
+    vLines.forEachIndexed { idx, line ->
+        val combined = buildString {
+            append(line.text)
+            val gloss = glosses.getOrNull(idx)
+            if (!gloss.isNullOrBlank()) {
+                append(' ')
+                append(gloss)
+            }
+        }
+        val words = extractNormalizedWords(combined)
+        val joined = words.joinToString(" ")
+        for (cat in EMOJI_CATEGORIES) {
+            totals[cat.mood] = (totals[cat.mood] ?: 0) + scoreLineAgainstCategory(words, joined, cat)
+        }
+    }
+    return totals.maxByOrNull { it.value }?.takeIf { it.value > 0 }?.key ?: SongMood.NIGHT_CHILL
+}
+
+private fun buildSongLineEmojis(vLines: List<VLine>, glosses: List<String?>): List<String> {
     if (vLines.isEmpty()) return emptyList()
-    val songVibe = detectSongVibe(vLines)
-    val fallbackPool = VIBE_FALLBACK_POOLS[songVibe] ?: listOf("✨", "🎶", "💫")
-    var lastPicked = ""
+    val dominantMood = detectDominantMood(vLines, glosses)
+    val fallbackPool = MOOD_FALLBACK_POOLS[dominantMood] ?: listOf("🎵", "✨", "🎶", "💫")
+    val recent = ArrayDeque<String>()
 
     return vLines.mapIndexed { index, vLine ->
-        val raw = vLine.text.trim()
-        if (raw.isEmpty()) {
+        val combined = buildString {
+            append(vLine.text)
+            val gloss = glosses.getOrNull(index)
+            if (!gloss.isNullOrBlank()) {
+                append(' ')
+                append(gloss)
+            }
+        }
+        val words = extractNormalizedWords(combined)
+        if (words.isEmpty()) {
             ""
         } else {
-            val lower = raw.lowercase()
-            val words = lower.split(Regex("[^a-z0-9']+")).filter { it.isNotEmpty() }.toSet()
+            val joined = words.joinToString(" ")
+            val bestCategory = EMOJI_CATEGORIES
+                .map { cat -> cat to scoreLineAgainstCategory(words, joined, cat) }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
 
-            val matchedRule = LINE_EMOJI_RULES.firstOrNull { rule ->
-                rule.keywords.any { kw ->
-                    kw in words || (kw.length >= 4 && lower.contains(kw))
+            val candidates = bestCategory?.emojis ?: fallbackPool
+            val seed = ((joined.hashCode() + index * 31) and 0x7FFFFFFF)
+            var picked = candidates[seed % candidates.size]
+
+            // Avoid repeating any of the last 4 emojis when possible
+            if (picked in recent && candidates.size > 1) {
+                for (offset in 1 until candidates.size) {
+                    val alt = candidates[(seed + offset) % candidates.size]
+                    if (alt !in recent) {
+                        picked = alt
+                        break
+                    }
                 }
             }
 
-            val candidates = matchedRule?.emojis ?: fallbackPool
-            var chosen = candidates[index % candidates.size]
-            if (chosen == lastPicked && candidates.size > 1) {
-                chosen = candidates[(index + 1) % candidates.size]
-            }
-            lastPicked = chosen
-            chosen
+            recent.addLast(picked)
+            if (recent.size > 4) recent.removeFirst()
+            picked
         }
     }
 }
@@ -572,143 +803,6 @@ private fun TypingIndicatorRow(alignRight: Boolean) {
     }
 }
 
-// ---------- Water Drops & Lyric Splash Overlay ----------
-
-private data class AmbientDrop(
-    val xFraction: Float,
-    val speed: Float,
-    val radiusDp: Float,
-    val phase: Float,
-    val wobbleAmpDp: Float,
-    val wobbleFreq: Float,
-    val alpha: Float,
-    val stretch: Float,
-)
-
-@Composable
-private fun WaterDropsOverlay(
-    playing: Boolean,
-    activeIndex: Int,
-    alignRight: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    var clockSec by remember { mutableFloatStateOf(0f) }
-    val splashProgress = remember { Animatable(1f) }
-    val dropPath = remember { Path() }
-
-    val ambientDrops = remember {
-        List(WATER_DROP_COUNT) { i ->
-            val seed = (i + 1) * 1.6180339f
-            val frac = { mult: Float -> ((seed * mult) % 1f + 1f) % 1f }
-            val depth = frac(3.7f)
-            AmbientDrop(
-                xFraction = 0.05f + frac(1.9f) * 0.90f,
-                speed = 0.09f + depth * 0.16f,
-                radiusDp = 2.6f + depth * 4.4f,
-                phase = frac(5.3f) * 1.3f,
-                wobbleAmpDp = 2f + frac(7.1f) * 5f,
-                wobbleFreq = 1.1f + frac(2.3f) * 1.8f,
-                alpha = 0.32f + depth * 0.44f,
-                stretch = 1.45f + depth * 0.35f,
-            )
-        }
-    }
-
-    LaunchedEffect(playing) {
-        if (!ENABLE_AMBIENT_WATER_DROPS) return@LaunchedEffect
-        var lastFrameMs = -1L
-        while (this.isActive && playing) {
-            withFrameMillis { frameMs ->
-                if (lastFrameMs >= 0L) {
-                    val dt = ((frameMs - lastFrameMs).coerceIn(0L, 50L)) / 1000f
-                    clockSec += dt
-                }
-                lastFrameMs = frameMs
-            }
-        }
-    }
-
-    LaunchedEffect(activeIndex) {
-        if (ENABLE_LYRIC_SPLASH_RIPPLES && activeIndex >= 0) {
-            splashProgress.snapTo(0f)
-            splashProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 720),
-            )
-        }
-    }
-
-    Canvas(modifier = modifier) {
-        if (ENABLE_AMBIENT_WATER_DROPS) {
-            ambientDrops.forEach { drop ->
-                val yFrac = ((clockSec * drop.speed + drop.phase) % 1.24f) - 0.12f
-                val cx = size.width * drop.xFraction +
-                    sin(clockSec * drop.wobbleFreq + drop.phase * 6f) * drop.wobbleAmpDp.dp.toPx()
-                val cy = size.height * yFrac
-                val r = drop.radiusDp.dp.toPx()
-
-                val edgeFade = when {
-                    yFrac < 0.08f -> ((yFrac + 0.12f) / 0.20f).coerceIn(0f, 1f)
-                    yFrac > 0.88f -> ((1.12f - yFrac) / 0.24f).coerceIn(0f, 1f)
-                    else -> 1f
-                }
-
-                drawTeardrop(
-                    path = dropPath,
-                    cx = cx,
-                    cy = cy,
-                    radius = r,
-                    stretch = drop.stretch,
-                    alpha = drop.alpha * edgeFade,
-                )
-            }
-        }
-
-        if (ENABLE_LYRIC_SPLASH_RIPPLES && splashProgress.value < 0.99f) {
-            val t = splashProgress.value
-            val fade = (1f - t) * (1f - t)
-            val originX = if (alignRight) size.width * 0.72f else size.width * 0.28f
-            val originY = size.height * 0.30f
-            val rippleColor = if (alignRight) Color(0xFF7CC4FF) else Color.White
-
-            val outerRadius = (24.dp.toPx() + 135.dp.toPx() * t).coerceAtLeast(1f)
-            drawCircle(
-                color = rippleColor.copy(alpha = 0.28f * fade),
-                radius = outerRadius,
-                center = Offset(originX, originY),
-                style = Stroke(width = (2.2f * (1f - t * 0.6f)).dp.toPx()),
-            )
-
-            val innerT = (t * 1.25f).coerceAtMost(1f)
-            val innerFade = (1f - innerT) * (1f - innerT)
-            val innerRadius = (12.dp.toPx() + 78.dp.toPx() * innerT).coerceAtLeast(1f)
-            drawCircle(
-                color = Color.White.copy(alpha = 0.38f * innerFade),
-                radius = innerRadius,
-                center = Offset(originX, originY),
-                style = Stroke(width = 1.3.dp.toPx()),
-            )
-
-            val splashCount = 8
-            for (k in 0 until splashCount) {
-                val angle = (k * (2f * PI.toFloat() / splashCount)) + 0.35f
-                val dist = (18.dp.toPx() + 76.dp.toPx() * t) * (0.82f + (k % 3) * 0.14f)
-                val gravityDrop = 54.dp.toPx() * t * t
-                val sx = originX + cos(angle) * dist
-                val sy = originY + sin(angle) * dist * 0.65f + gravityDrop
-                val sr = ((3.4f - (k % 2) * 0.9f) * (1f - t * 0.45f)).dp.toPx()
-
-                drawGlassBead(
-                    cx = sx,
-                    cy = sy,
-                    radius = sr,
-                    alpha = 0.78f * fade,
-                )
-            }
-        }
-    }
-}
-
 // ---------- iMessage Chat Bubble Row ----------
 
 private data class TimedWord(
@@ -720,13 +814,11 @@ private data class TimedWord(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatBubbleLyricRow(
-    index: Int,
     vLine: VLine,
     nextStartMs: Long?,
     gloss: String?,
     emoji: String,
     posMs: Long,
-    playing: Boolean,
     isLineActive: Boolean,
     isPast: Boolean,
     alignRight: Boolean,
@@ -736,8 +828,6 @@ private fun ChatBubbleLyricRow(
     val swingAngle = remember { Animatable(0f) }
     val popScale = remember { Animatable(1f) }
     val slideY = remember { Animatable(0f) }
-    val dripProgress = remember { Animatable(0f) }
-    val dripPath = remember { Path() }
     val bgVocal = vLine.background?.text?.takeIf { it.isNotBlank() }
 
     val timedWords = remember(vLine, nextStartMs) {
@@ -750,7 +840,7 @@ private fun ChatBubbleLyricRow(
                 TimedWord(text = w.text, startMs = w.startMs, endMs = endMs)
             }
         } else {
-            val split = vLine.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val split = vLine.text.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             if (split.isEmpty()) {
                 emptyList()
             } else {
@@ -811,21 +901,6 @@ private fun ChatBubbleLyricRow(
             launch { swingAngle.animateTo(0f, tween(220)) }
             launch { popScale.animateTo(if (isPast) 0.94f else 0.91f, tween(260)) }
             launch { slideY.animateTo(0f, tween(220)) }
-        }
-    }
-
-    LaunchedEffect(isLineActive, playing) {
-        if (ENABLE_BUBBLE_DROPLETS && isLineActive && playing) {
-            while (this.isActive) {
-                dripProgress.snapTo(0f)
-                dripProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 2200),
-                )
-                delay(320L)
-            }
-        } else {
-            dripProgress.snapTo(0f)
         }
     }
 
@@ -918,18 +993,6 @@ private fun ChatBubbleLyricRow(
                     translationY = slideY.value
                     alpha = bubbleAlpha
                 }
-                .drawWithContent {
-                    drawContent()
-                    if (ENABLE_BUBBLE_DROPLETS && (isLineActive || isPast)) {
-                        drawBubbleWaterDrops(
-                            path = dripPath,
-                            seed = index,
-                            isLineActive = isLineActive,
-                            dripT = dripProgress.value,
-                            alignRight = alignRight,
-                        )
-                    }
-                }
                 .drawBehind {
                     if (isLineActive) {
                         val glowRadius = size.maxDimension.coerceAtLeast(1f) * 0.76f
@@ -958,27 +1021,42 @@ private fun ChatBubbleLyricRow(
                     indication = null,
                     onClick = onTap,
                 )
-                .padding(horizontal = 17.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 13.dp),
         ) {
             Column(
                 horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
             ) {
                 if (latinFirst && gloss != null) {
-                    LyricPlainText(
-                        text = if (emoji.isNotEmpty()) "$gloss $emoji" else gloss,
-                        isLineActive = isLineActive,
-                        isBackground = false,
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(
+                            space = 6.dp,
+                            alignment = if (alignRight) Alignment.End else Alignment.Start,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LyricPlainText(
+                            text = gloss,
+                            isLineActive = isLineActive,
+                            isBackground = false,
+                        )
+                        if (emoji.isNotEmpty()) {
+                            AnimatedVibeEmoji(
+                                emoji = emoji,
+                                isLineActive = isLineActive,
+                                isBackground = false,
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     SecondaryGlossText(text = vLine.text, isLineActive = isLineActive)
                 } else {
                     if (timedWords.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(
-                                space = 5.5.dp,
+                                space = 6.5.dp,
                                 alignment = if (alignRight) Alignment.End else Alignment.Start,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             timedWords.forEach { word ->
                                 val isWordActive = isLineActive && posMs in word.startMs..word.endMs
@@ -1002,11 +1080,26 @@ private fun ChatBubbleLyricRow(
                             }
                         }
                     } else {
-                        LyricPlainText(
-                            text = if (emoji.isNotEmpty()) "${vLine.text} $emoji" else vLine.text,
-                            isLineActive = isLineActive,
-                            isBackground = false,
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(
+                                space = 6.dp,
+                                alignment = if (alignRight) Alignment.End else Alignment.Start,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            LyricPlainText(
+                                text = vLine.text,
+                                isLineActive = isLineActive,
+                                isBackground = false,
+                            )
+                            if (emoji.isNotEmpty()) {
+                                AnimatedVibeEmoji(
+                                    emoji = emoji,
+                                    isLineActive = isLineActive,
+                                    isBackground = false,
+                                )
+                            }
+                        }
                     }
 
                     if (bgVocal != null) {
@@ -1073,212 +1166,15 @@ private fun AnimatedVibeEmoji(
             rotationZ = emojiRotate.value
         },
         style = TextStyle(
+            fontFamily = FontFamily.Default,
+            fontStyle = FontStyle.Normal,
             fontSize = if (isBackground) 16.sp else 20.sp,
             lineHeight = if (isBackground) 22.sp else 26.sp,
         ),
     )
 }
 
-// ---------- Water Drop Drawing Helpers ----------
-
-private fun DrawScope.drawBubbleWaterDrops(
-    path: Path,
-    seed: Int,
-    isLineActive: Boolean,
-    dripT: Float,
-    alignRight: Boolean,
-) {
-    val baseAlpha = if (isLineActive) 0.92f else 0.42f
-    val jitter = ((seed * 37) % 10) / 100f
-
-    drawGlassBead(
-        cx = size.width * (0.10f + jitter * 0.5f),
-        cy = 5.5.dp.toPx(),
-        radius = 3.8.dp.toPx(),
-        alpha = baseAlpha,
-    )
-    drawGlassBead(
-        cx = size.width * (0.16f + jitter * 0.4f),
-        cy = 10.dp.toPx(),
-        radius = 2.0.dp.toPx(),
-        alpha = baseAlpha * 0.85f,
-    )
-    drawGlassBead(
-        cx = size.width * (0.86f - jitter * 0.4f),
-        cy = 6.dp.toPx(),
-        radius = 4.4.dp.toPx(),
-        alpha = baseAlpha,
-    )
-    drawGlassBead(
-        cx = size.width * (0.92f - jitter * 0.3f),
-        cy = 14.dp.toPx(),
-        radius = 2.2.dp.toPx(),
-        alpha = baseAlpha * 0.8f,
-    )
-    drawGlassBead(
-        cx = size.width * (0.76f - jitter * 0.5f),
-        cy = size.height - 4.dp.toPx(),
-        radius = 3.2.dp.toPx(),
-        alpha = baseAlpha * 0.9f,
-    )
-
-    if (isLineActive && dripT > 0.01f) {
-        val dripX = if (alignRight) {
-            size.width * (0.24f + jitter * 0.6f)
-        } else {
-            size.width * (0.78f - jitter * 0.6f)
-        }
-
-        if (dripT < 0.45f) {
-            val swell = dripT / 0.45f
-            val r = (1.5f + 3.6f * swell).dp.toPx()
-            drawTeardrop(
-                path = path,
-                cx = dripX,
-                cy = size.height + r * 0.25f * swell,
-                radius = r,
-                stretch = 1.15f + 0.55f * swell,
-                alpha = 0.92f * swell.coerceAtLeast(0.35f),
-            )
-        } else {
-            val fall = (dripT - 0.45f) / 0.55f
-            val fallDistance = 54.dp.toPx() * fall * fall
-            val r = (5.1f * (1f - fall * 0.22f)).dp.toPx()
-            drawTeardrop(
-                path = path,
-                cx = dripX,
-                cy = size.height + 2.dp.toPx() + fallDistance,
-                radius = r,
-                stretch = 1.75f + 0.35f * fall,
-                alpha = (1f - fall) * 0.92f,
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawGlassBead(
-    cx: Float,
-    cy: Float,
-    radius: Float,
-    alpha: Float,
-) {
-    if (radius <= 0.6f || alpha <= 0.01f) return
-    val center = Offset(cx, cy)
-
-    drawCircle(
-        color = Color.Black.copy(alpha = 0.26f * alpha),
-        radius = radius * 1.05f,
-        center = Offset(cx + radius * 0.14f, cy + radius * 0.28f),
-    )
-
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.54f * alpha),
-                Color.White.copy(alpha = 0.18f * alpha),
-                Color.White.copy(alpha = 0.06f * alpha),
-            ),
-            center = Offset(cx, cy + radius * 0.38f),
-            radius = (radius * 1.25f).coerceAtLeast(1f),
-        ),
-        radius = radius,
-        center = center,
-    )
-
-    drawCircle(
-        color = Color.White.copy(alpha = 0.52f * alpha),
-        radius = radius,
-        center = center,
-        style = Stroke(width = (radius * 0.14f).coerceIn(0.6f, 1.4f)),
-    )
-
-    drawCircle(
-        color = Color.White.copy(alpha = 0.94f * alpha),
-        radius = (radius * 0.26f).coerceAtLeast(0.7f),
-        center = Offset(cx - radius * 0.30f, cy - radius * 0.30f),
-    )
-}
-
-private fun DrawScope.drawTeardrop(
-    path: Path,
-    cx: Float,
-    cy: Float,
-    radius: Float,
-    stretch: Float,
-    alpha: Float,
-) {
-    if (radius <= 0.6f || alpha <= 0.01f) return
-
-    val tipY = cy - radius * stretch
-    path.reset()
-    path.moveTo(cx, tipY)
-    path.cubicTo(
-        cx + radius * 0.24f,
-        cy - radius * (stretch * 0.42f),
-        cx + radius,
-        cy - radius * 0.45f,
-        cx + radius,
-        cy,
-    )
-    path.cubicTo(
-        cx + radius,
-        cy + radius * 0.552f,
-        cx + radius * 0.552f,
-        cy + radius,
-        cx,
-        cy + radius,
-    )
-    path.cubicTo(
-        cx - radius * 0.552f,
-        cy + radius,
-        cx - radius,
-        cy + radius * 0.552f,
-        cx - radius,
-        cy,
-    )
-    path.cubicTo(
-        cx - radius,
-        cy - radius * 0.45f,
-        cx - radius * 0.24f,
-        cy - radius * (stretch * 0.42f),
-        cx,
-        tipY,
-    )
-    path.close()
-
-    drawPath(
-        path = path,
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.52f * alpha),
-                Color.White.copy(alpha = 0.16f * alpha),
-                Color.White.copy(alpha = 0.05f * alpha),
-            ),
-            center = Offset(cx, cy + radius * 0.38f),
-            radius = (radius * stretch).coerceAtLeast(1f),
-        ),
-    )
-
-    drawPath(
-        path = path,
-        color = Color.White.copy(alpha = 0.50f * alpha),
-        style = Stroke(width = (radius * 0.13f).coerceIn(0.6f, 1.4f)),
-    )
-
-    drawCircle(
-        color = Color.White.copy(alpha = 0.92f * alpha),
-        radius = (radius * 0.22f).coerceAtLeast(0.6f),
-        center = Offset(cx - radius * 0.30f, cy - radius * 0.10f),
-    )
-
-    drawCircle(
-        color = Color.White.copy(alpha = 0.56f * alpha),
-        radius = (radius * 0.14f).coerceAtLeast(0.5f),
-        center = Offset(cx + radius * 0.22f, cy + radius * 0.44f),
-    )
-}
-
-// ---------- Word & Text Composables ----------
+// ---------- Handwritten Italic Word & Text Composables ----------
 
 @Composable
 private fun AnimatedLyricWord(
@@ -1342,9 +1238,12 @@ private fun AnimatedLyricWord(
         },
         style = TextStyle(
             color = textColor,
-            fontSize = if (isBackground) 15.sp else 20.sp,
-            lineHeight = if (isBackground) 21.sp else 26.sp,
-            fontWeight = if (isWordActive || isLineActive) FontWeight.Bold else FontWeight.SemiBold,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = if (isBackground) 18.sp else 24.sp,
+            lineHeight = if (isBackground) 24.sp else 30.sp,
+            letterSpacing = 0.4.sp,
+            fontWeight = if (isWordActive || isLineActive) FontWeight.Bold else FontWeight.Medium,
             shadow = glowShadow,
         ),
     )
@@ -1365,9 +1264,12 @@ private fun LyricPlainText(
                 isLineActive -> Color.White
                 else -> Color.White.copy(alpha = 0.80f)
             },
-            fontSize = if (isBackground) 15.sp else 20.sp,
-            lineHeight = if (isBackground) 21.sp else 26.sp,
-            fontWeight = if (isLineActive && !isBackground) FontWeight.Bold else FontWeight.SemiBold,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = if (isBackground) 18.sp else 24.sp,
+            lineHeight = if (isBackground) 24.sp else 30.sp,
+            letterSpacing = 0.4.sp,
+            fontWeight = if (isLineActive && !isBackground) FontWeight.Bold else FontWeight.Medium,
             shadow = if (isLineActive && !isBackground) {
                 Shadow(
                     color = Color.White.copy(alpha = 0.65f),
@@ -1390,9 +1292,12 @@ private fun SecondaryGlossText(
         text = text,
         style = TextStyle(
             color = if (isLineActive) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.48f),
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.3.sp,
+            fontWeight = FontWeight.Normal,
         ),
     )
 }
