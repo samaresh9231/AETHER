@@ -11,6 +11,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -50,17 +52,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aether.core.lyrics.LyricsLine
@@ -68,17 +75,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.random.Random
 
 // Quick toggles
-private const val ALTERNATE_BUBBLE_SIDES = true
+private const val ENABLE_RANDOM_BURSTS = true
+private const val ENABLE_CHAT_WIDGETS = true
 private const val ENABLE_TYPING_INDICATOR = true
 private const val ENABLE_VIBE_EMOJIS = true
+private const val ENABLE_TAPBACK_PILLS = true
 
-// Custom Chancery calligraphy font path inside app/src/main/assets/
-private const val CUSTOM_FONT_FOLDER = "fonts"
-private const val CUSTOM_FONT_FILE = "lyric_calligraphy.ttf"
-private const val LYRIC_FONT_SIZE_SP = 26f // Set to 32f if using Tangerine-Bold.ttf
+// Handwritten italic font family
+private val HandwrittenFontFamily = FontFamily.Cursive
 
 // Chat bubble palette (Purple outgoing + Dark Glass incoming)
 private val OutgoingPurpleTop = Color(0xFFA855F7)
@@ -90,49 +100,27 @@ private val OutgoingPurpleBorderDim = Color(0xFFC084FC)
 private val OutgoingPurpleGlow = Color(0xFFA855F7)
 private val IncomingGlassTop = Color(0xFF34343A)
 private val IncomingGlassBottom = Color(0xFF1F1F24)
+private val WidgetCardSurface = Color(0xFF171722)
+private val WidgetCardSurfaceDim = Color(0xFF12121A)
 
-private data class LyricTypography(
-    val fontFamily: FontFamily,
-    val fontStyle: FontStyle,
-)
-
-@Composable
-private fun rememberCalligraphyTypography(): LyricTypography {
-    val context = LocalContext.current
-    return remember(context) {
-        val hasCustomFont = runCatching {
-            context.assets.list(CUSTOM_FONT_FOLDER)?.contains(CUSTOM_FONT_FILE) == true
-        }.getOrDefault(false)
-
-        if (hasCustomFont) {
-            val assetPath = "$CUSTOM_FONT_FOLDER/$CUSTOM_FONT_FILE"
-            val customFamily = FontFamily(
-                Font(
-                    path = assetPath,
-                    assetManager = context.assets,
-                    weight = FontWeight.Normal,
-                    style = FontStyle.Normal,
-                ),
-                Font(
-                    path = assetPath,
-                    assetManager = context.assets,
-                    weight = FontWeight.Medium,
-                    style = FontStyle.Normal,
-                ),
-                Font(
-                    path = assetPath,
-                    assetManager = context.assets,
-                    weight = FontWeight.Bold,
-                    style = FontStyle.Normal,
-                ),
-            )
-            // Keep FontStyle.Normal so the calligraphy font's natural nib slant is preserved
-            LyricTypography(fontFamily = customFamily, fontStyle = FontStyle.Normal)
-        } else {
-            LyricTypography(fontFamily = FontFamily.Cursive, fontStyle = FontStyle.Italic)
-        }
-    }
+private enum class ChatWidgetKind {
+    STANDARD,
+    APPLE_MAP,
+    VOICE_NOTE,
+    MEMORY_CARD,
+    VINYL_LINK,
 }
+
+private data class BubblePlan(
+    val alignRight: Boolean,
+    val isFirstInBurst: Boolean,
+    val isLastInBurst: Boolean,
+    val widgetKind: ChatWidgetKind,
+    val emoji: String,
+    val tapbackEmoji: String?,
+    val mapLocationLabel: String,
+    val mood: SongMood,
+)
 
 @Composable
 fun Verse(
@@ -145,10 +133,11 @@ fun Verse(
     onFollowing: (Boolean) -> Unit = {},
     latinFirst: Boolean = false,
 ) {
-    val lyricTypography = rememberCalligraphyTypography()
     val vLines = remember(lines) { VLine.of(lines) }
     val hasExplicitAlignment = remember(vLines) { vLines.any { it.alignEnd } }
-    val lineEmojis = remember(vLines, glosses) { buildSongLineEmojis(vLines, glosses) }
+    val plans = remember(vLines, glosses, hasExplicitAlignment) {
+        buildBubblePlans(vLines, glosses, hasExplicitAlignment)
+    }
     val listState = rememberLazyListState()
 
     var posMs by remember { mutableLongStateOf(positionNow()) }
@@ -191,7 +180,7 @@ fun Verse(
         if (isFollowing && activeIndex in vLines.indices) {
             listState.animateScrollToItem(
                 index = activeIndex,
-                scrollOffset = -260,
+                scrollOffset = -250,
             )
         }
     }
@@ -199,17 +188,6 @@ fun Verse(
     if (vLines.isEmpty()) {
         Box(modifier = modifier.fillMaxSize())
         return
-    }
-
-    val isRightForIndex: (Int) -> Boolean = remember(vLines, hasExplicitAlignment) {
-        { idx ->
-            when {
-                idx !in vLines.indices -> false
-                hasExplicitAlignment -> vLines[idx].alignEnd
-                ALTERNATE_BUBBLE_SIDES -> idx % 2 == 1
-                else -> false
-            }
-        }
     }
 
     val showIntroTyping = ENABLE_TYPING_INDICATOR && playing && activeIndex < 0
@@ -232,16 +210,16 @@ fun Verse(
         state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
+            start = 15.dp,
+            end = 15.dp,
             top = 140.dp,
             bottom = 260.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (showIntroTyping) {
             item(key = "intro_typing") {
-                TypingIndicatorRow(alignRight = isRightForIndex(0))
+                TypingIndicatorRow(alignRight = plans.firstOrNull()?.alignRight ?: false)
             }
         }
 
@@ -249,28 +227,31 @@ fun Verse(
             items = vLines,
             key = { index, line -> "${index}_${line.timeMs}" },
         ) { index, vLine ->
+            val plan = plans[index]
             val isLineActive = index == activeIndex
             val isPast = activeIndex >= 0 && index < activeIndex
-            val alignRight = isRightForIndex(index)
             val nextStartMs = vLines.getOrNull(index + 1)?.timeMs
             val gloss = glosses.getOrNull(index)?.takeIf { it.isNotBlank() }
-            val emoji = if (ENABLE_VIBE_EMOJIS) lineEmojis.getOrNull(index).orEmpty() else ""
+
+            val bottomGap = if (plan.isLastInBurst) 10.dp else 2.dp
 
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = bottomGap),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ChatBubbleLyricRow(
+                ChatBubbleOrWidgetRow(
+                    index = index,
                     vLine = vLine,
+                    plan = plan,
                     nextStartMs = nextStartMs,
                     gloss = gloss,
-                    emoji = emoji,
                     posMs = posMs,
+                    playing = playing,
                     isLineActive = isLineActive,
                     isPast = isPast,
-                    alignRight = alignRight,
                     latinFirst = latinFirst,
-                    typography = lyricTypography,
                     onTap = {
                         posMs = vLine.timeMs
                         isFollowing = true
@@ -279,11 +260,202 @@ fun Verse(
                     },
                 )
 
-                if (isLineActive && showNextTyping && nextIndex in vLines.indices) {
-                    TypingIndicatorRow(alignRight = isRightForIndex(nextIndex))
+                if (isLineActive && showNextTyping && nextIndex in plans.indices) {
+                    TypingIndicatorRow(alignRight = plans[nextIndex].alignRight)
                 }
             }
         }
+    }
+}
+
+// ---------- Burst & Widget Planner ----------
+
+private val MAP_TRIGGER_WORDS = setOf(
+    "road", "roads", "street", "streets", "highway", "city", "town", "home", "house",
+    "drive", "driving", "ride", "car", "away", "far", "near", "close", "here", "there",
+    "where", "lost", "find", "map", "world", "place", "meet", "come", "back", "leave",
+    "rasta", "raasta", "sadak", "shehar", "shahar", "ghar", "safar", "manzil", "door",
+    "paas", "kareeb", "gali", "galiyan", "gaadi", "kahan", "yahan", "wahan", "duniya",
+    "रास्ता", "सड़क", "शहर", "घर", "सफर", "मंज़िल", "मंजिल", "दूर", "पास", "गली", "दुनिया", "कहाँ",
+)
+
+private val VOICE_TRIGGER_WORDS = setOf(
+    "call", "phone", "voice", "whisper", "hear", "listen", "say", "said", "talk", "tell",
+    "sing", "song", "melody", "beat", "sound", "music", "echo", "ring", "message", "note",
+    "aawaz", "awaaz", "sun", "suno", "bol", "baat", "baatein", "gaana", "dhun", "pukaar", "naam",
+    "आवाज़", "आवाज", "सुन", "सुनो", "बोल", "बात", "गाना", "धुन", "पुकार",
+)
+
+private val MEMORY_TRIGGER_WORDS = setOf(
+    "moon", "star", "stars", "sky", "night", "rain", "sunset", "sunrise", "photo", "picture",
+    "dream", "memory", "memories", "eyes", "smile", "rose", "flower", "ocean", "sea", "cloud",
+    "chaand", "chand", "raat", "barish", "baarish", "taare", "khwaab", "sapna", "yaad",
+    "yaadein", "tasveer", "naina", "aankhein", "gulab", "sham", "shaam",
+    "चाँद", "चांद", "रात", "बारिश", "तारे", "ख़्वाब", "सपना", "याद", "यादें", "तस्वीर", "नैना", "आँखें",
+)
+
+private val MAP_LABELS_BY_MOOD: Map<SongMood, List<String>> = mapOf(
+    SongMood.ROMANTIC to listOf(
+        "On My Way To You · Live",
+        "0.2 km · Heartbeat Blvd",
+        "Closer Than Yesterday · Live",
+        "Our Favorite Spot · Now",
+    ),
+    SongMood.HEARTBREAK to listOf(
+        "Miles Apart · Last Seen",
+        "2:14 AM · Empty Highway",
+        "Where You Left Me · Live",
+        "Rainy Street · 1.8 km",
+    ),
+    SongMood.HYPE to listOf(
+        "Downtown Drift · Live",
+        "Midnight Expressway · 92 km/h",
+        "Neon District · Now",
+        "City Lights · Live",
+    ),
+    SongMood.NIGHT_CHILL to listOf(
+        "Midnight Drive · Live",
+        "Moonlit Avenue · 0.4 km",
+        "3 AM Rooftop · Live",
+        "Stargaze Point · Now",
+    ),
+    SongMood.HAPPY_VIBES to listOf(
+        "Golden Hour Drive · Live",
+        "Sunset Boulevard · Now",
+        "Good Vibes Only · 0.3 km",
+        "Skyline View · Live",
+    ),
+)
+
+private val TAPBACK_BY_MOOD: Map<SongMood, List<String>> = mapOf(
+    SongMood.ROMANTIC to listOf("💜", "🫶", "🥹", "❤️‍🔥"),
+    SongMood.HEARTBREAK to listOf("💔", "🥹", "🥀", "🖤"),
+    SongMood.HYPE to listOf("🔥", "⚡", "👑", "💯"),
+    SongMood.NIGHT_CHILL to listOf("🌙", "✨", "💜", "🫧"),
+    SongMood.HAPPY_VIBES to listOf("✨", "💜", "🎵", "🥳"),
+)
+
+private fun buildBubblePlans(
+    vLines: List<VLine>,
+    glosses: List<String?>,
+    hasExplicitAlignment: Boolean,
+): List<BubblePlan> {
+    if (vLines.isEmpty()) return emptyList()
+
+    val dominantMood = detectDominantMood(vLines, glosses)
+    val emojis = if (ENABLE_VIBE_EMOJIS) buildSongLineEmojis(vLines, glosses) else List(vLines.size) { "" }
+
+    // Deterministic per-song seed so burst & widget pattern feels organic yet never flickers
+    val songSeed = vLines.take(8).fold(42L) { acc, line ->
+        acc * 31L + line.text.hashCode().toLong() + line.timeMs
+    }
+    val rng = Random(songSeed)
+
+    // 1. Assign chat sides with natural random bursts (e.g., 2 from left, 3-4 from right, etc.)
+    val burstOptions = intArrayOf(2, 2, 3, 3, 4, 2, 3, 1, 4, 2)
+    val sides = BooleanArray(vLines.size)
+    if (hasExplicitAlignment) {
+        for (i in vLines.indices) sides[i] = vLines[i].alignEnd
+    } else if (!ENABLE_RANDOM_BURSTS) {
+        for (i in vLines.indices) sides[i] = i % 2 == 1
+    } else {
+        var currentRight = rng.nextBoolean()
+        var remaining = if (rng.nextBoolean()) 2 else 1
+        var lastBurstSize = remaining
+        for (i in vLines.indices) {
+            sides[i] = currentRight
+            remaining--
+            if (remaining <= 0) {
+                currentRight = !currentRight
+                var nextBurst = burstOptions[rng.nextInt(burstOptions.size)]
+                if (nextBurst == lastBurstSize) {
+                    nextBurst = burstOptions[(rng.nextInt(burstOptions.size) + 2) % burstOptions.size]
+                }
+                lastBurstSize = nextBurst
+                remaining = nextBurst
+            }
+        }
+    }
+
+    // 2. Pick aesthetic chat widgets interleaved naturally among standard bubbles
+    val widgetKinds = Array(vLines.size) { ChatWidgetKind.STANDARD }
+    if (ENABLE_CHAT_WIDGETS) {
+        val widgetRotation = listOf(
+            ChatWidgetKind.APPLE_MAP,
+            ChatWidgetKind.VOICE_NOTE,
+            ChatWidgetKind.MEMORY_CARD,
+            ChatWidgetKind.VINYL_LINK,
+        )
+        var rotationCursor = 0
+        var lastWidgetIndex = -3
+        var mapShown = false
+
+        for (i in vLines.indices) {
+            val text = vLines[i].text.trim()
+            if (text.length < 6) continue
+
+            val gap = i - lastWidgetIndex
+            if (gap < 3) continue
+
+            val words = extractNormalizedWords(
+                text + " " + (glosses.getOrNull(i).orEmpty()),
+            ).toSet()
+
+            val chosenKind: ChatWidgetKind? = when {
+                // Guarantee an Apple Maps widget appears early in the song
+                !mapShown && (words.any { it in MAP_TRIGGER_WORDS } || i in 2..4) -> {
+                    mapShown = true
+                    ChatWidgetKind.APPLE_MAP
+                }
+                words.any { it in MAP_TRIGGER_WORDS } && gap >= 4 -> ChatWidgetKind.APPLE_MAP
+                words.any { it in VOICE_TRIGGER_WORDS } && gap >= 4 -> ChatWidgetKind.VOICE_NOTE
+                words.any { it in MEMORY_TRIGGER_WORDS } && gap >= 4 -> ChatWidgetKind.MEMORY_CARD
+                gap >= 5 || (gap >= 4 && rng.nextFloat() < 0.45f) -> {
+                    val next = widgetRotation[rotationCursor % widgetRotation.size]
+                    rotationCursor++
+                    if (next == ChatWidgetKind.APPLE_MAP) mapShown = true
+                    next
+                }
+                else -> null
+            }
+
+            if (chosenKind != null) {
+                widgetKinds[i] = chosenKind
+                lastWidgetIndex = i
+            }
+        }
+    }
+
+    val mapLabels = MAP_LABELS_BY_MOOD[dominantMood] ?: listOf("Midnight Drive · Live")
+    val tapbacks = TAPBACK_BY_MOOD[dominantMood] ?: listOf("💜", "✨")
+
+    return vLines.indices.map { i ->
+        val alignRight = sides[i]
+        val isFirst = i == 0 || sides[i - 1] != alignRight || widgetKinds[i - 1] != ChatWidgetKind.STANDARD
+        val isLast = i == vLines.lastIndex || sides[i + 1] != alignRight || widgetKinds[i + 1] != ChatWidgetKind.STANDARD
+        val kind = widgetKinds[i]
+
+        val tapback = if (
+            ENABLE_TAPBACK_PILLS &&
+            kind == ChatWidgetKind.STANDARD &&
+            isLast &&
+            rng.nextFloat() < 0.36f
+        ) {
+            tapbacks[(i + rng.nextInt(tapbacks.size)) % tapbacks.size]
+        } else {
+            null
+        }
+
+        BubblePlan(
+            alignRight = alignRight,
+            isFirstInBurst = isFirst,
+            isLastInBurst = isLast,
+            widgetKind = kind,
+            emoji = emojis[i],
+            tapbackEmoji = tapback,
+            mapLocationLabel = mapLabels[(i / 2) % mapLabels.size],
+            mood = dominantMood,
+        )
     }
 }
 
@@ -318,7 +490,7 @@ private val EMOJI_CATEGORIES = listOf(
             "धड़कन", "आशिकी", "हमसफर", "साजन", "पिया", "सजना", "हीरिये", "माही", "यारा",
         ),
         stems = listOf("love", "heart", "kiss", "darl", "roman", "pyar", "pyaa", "ishq", "mohabb", "chahat", "dhadk", "प्यार", "इश्", "मोहब्ब", "धड़क"),
-        emojis = listOf("❤️", "💖", "💗", "💓", "💞", "💕", "💘", "💝", "❤️‍🔥", "🫶", "😍", "🥰", "😘", "🫂", "💌", "💍", "🤍", "🩷", "💏", "💑"),
+        emojis = listOf("❤️", "💖", "💗", "💓", "💞", "💕", "💘", "💝", "❤️‍🔥", "🫶", "😍", "🥰", "😘", "🫂", "💌", "💍", "🤍", "🩷", "💜"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HEARTBREAK,
@@ -335,7 +507,7 @@ private val EMOJI_CATEGORIES = listOf(
             "टूटा", "टूटी", "जुदाई", "अलविदा", "बेवफा", "जख्म", "ज़ख्म", "खोया", "उदास", "गम", "ग़म", "बिखर",
         ),
         stems = listOf("cry", "tear", "brok", "hurt", "pain", "lone", "miss", "sad", "shatt", "dard", "aans", "tanha", "toot", "bewaf", "zakhm", "दर्द", "आंसू", "आँसू", "तन्हा", "टूट", "जुदा", "बेवफ", "उदास"),
-        emojis = listOf("💔", "❤️‍🩹", "😢", "😭", "🥹", "😔", "😞", "😟", "😥", "😰", "🥀", "🖤", "🩹", "😿", "😣", "😖", "😫", "😩"),
+        emojis = listOf("💔", "❤️‍🩹", "😢", "😭", "🥹", "😔", "😞", "😟", "😥", "😰", "🥀", "🖤", "🩹", "😿", "😣", "😖"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -348,7 +520,7 @@ private val EMOJI_CATEGORIES = listOf(
             "बारिश", "बरसात", "बूंद", "बूँद", "पानी", "समंदर", "समुंदर", "लहर", "नदी", "तूफान", "तूफ़ान", "भीगा", "भीगी",
         ),
         stems = listOf("rain", "water", "ocean", "wave", "storm", "thund", "barish", "baarish", "barsa", "boond", "samund", "toofan", "बारिश", "बरसात", "समंद", "तूफ"),
-        emojis = listOf("🌧️", "💧", "💦", "🌊", "☔", "☂️", "⛈️", "🌩️", "🫧", "🐚", "🏝️", "⚓", "🌫️", "🐬"),
+        emojis = listOf("🌧️", "💧", "💦", "🌊", "☔", "☂️", "⛈️", "🌩️", "🫧", "🐚", "🏝️", "⚓", "🌫️"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HYPE,
@@ -372,7 +544,7 @@ private val EMOJI_CATEGORIES = listOf(
             "रात", "रातें", "चाँद", "चांद", "चांदनी", "अंधेरा", "अँधेरा", "शाम", "साया", "परछाई",
         ),
         stems = listOf("moon", "night", "dark", "shado", "raat", "chaand", "chand", "andher", "shaam", "रात", "चांद", "चाँद", "अंधेर", "शाम"),
-        emojis = listOf("🌙", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘", "🌚", "🌝", "🌌", "🌃", "🌆", "🌉", "🕯️", "🌑", "🦉"),
+        emojis = listOf("🌙", "🌒", "🌔", "🌕", "🌌", "🌃", "🌆", "🌉", "🕯️", "🌑", "🦉", "💜"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
@@ -396,7 +568,7 @@ private val EMOJI_CATEGORIES = listOf(
             "dekh", "dekha", "dekhu", "dekhna", "palkein", "kajal", "kaajal", "surma",
             "आँख", "आंख", "आँखें", "आंखें", "नैना", "नैन", "नजर", "नज़र", "नज़रें", "देख", "देखा", "पलकें", "काजल",
         ),
-        stems = listOf("eye", "star", "look", "watch", "aankh", "ankh", "nain", "nazar", "dekh", "kajal", "आँख", "आंख", "नैन", "नजर", "नज़र", "देख", "काजल"),
+        stems = listOf("eye", "look", "watch", "aankh", "ankh", "nain", "nazar", "dekh", "kajal", "आँख", "आंख", "नैन", "नजर", "नज़र", "देख", "काजल"),
         emojis = listOf("👀", "👁️", "🥹", "😍", "🫣", "😉", "😌", "🥺", "🤩", "😏", "✨"),
     ),
     LyricEmojiCategory(
@@ -408,7 +580,7 @@ private val EMOJI_CATEGORIES = listOf(
             "मुस्कान", "मुस्कुराना", "हंसी", "हँसी", "खुशी", "ख़ुशी", "खुश", "मस्ती", "मज़ा",
         ),
         stems = listOf("smil", "laugh", "happ", "joy", "musk", "hasi", "hansi", "khush", "मुस्क", "हंसी", "हँसी", "खुश", "ख़ुश"),
-        emojis = listOf("😊", "😁", "😄", "😃", "😀", "😆", "😂", "🤣", "😇", "🥳", "🤩", "😋", "🤗", "🙌", "👏"),
+        emojis = listOf("😊", "😁", "😄", "😃", "😆", "😂", "🤣", "😇", "🥳", "🤩", "😋", "🤗", "🙌", "👏"),
     ),
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
@@ -421,7 +593,7 @@ private val EMOJI_CATEGORIES = listOf(
             "फूल", "गुलाब", "कली", "बाग", "बहार", "तितली", "पत्ते", "पेड़", "पहाड़", "वादी", "खुशबू", "महक",
         ),
         stems = listOf("rose", "flow", "bloom", "butterfl", "gard", "mount", "phool", "gulab", "bahar", "titli", "khushb", "फूल", "गुलाब", "तितल", "बहार", "खुशबू"),
-        emojis = listOf("🌹", "🌷", "🌸", "🌺", "🌻", "🌼", "💐", "🪷", "🪻", "🦋", "🍃", "🌿", "🍀", "🌱", "🌳", "🌴", "🍁", "🍂"),
+        emojis = listOf("🌹", "🌷", "🌸", "🌺", "🌻", "🌼", "💐", "🪷", "🪻", "🦋", "🍃", "🌿", "🍀", "🍁", "🍂"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
@@ -435,7 +607,7 @@ private val EMOJI_CATEGORIES = listOf(
             "गाना", "संगीत", "नाच", "धुन", "आवाज़", "आवाज", "महफ़िल", "महफिल", "जश्न", "ढोल", "ताल", "सुर", "गीत", "साज़",
         ),
         stems = listOf("music", "song", "danc", "part", "sing", "melod", "guit", "pian", "gaana", "sangeet", "naach", "awaaz", "mehfil", "गाना", "संगीत", "नाच", "आवा"),
-        emojis = listOf("🎵", "🎶", "🎧", "🎤", "🎸", "🎹", "🥁", "🎷", "🎺", "🎻", "🪩", "🎉", "🎊", "💃", "🕺", "🔊", "📻", "🎙️"),
+        emojis = listOf("🎵", "🎶", "🎧", "🎤", "🎸", "🎹", "🥁", "🎷", "🎻", "🪩", "🎉", "🎊", "💃", "🕺", "🔊", "🎙️"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HYPE,
@@ -448,7 +620,7 @@ private val EMOJI_CATEGORIES = listOf(
             "गाड़ी", "रास्ता", "सड़क", "शहर", "सफर", "सफ़र", "मंज़िल", "मंजिल", "मुसाफिर", "गली", "गलियां", "तेज़",
         ),
         stems = listOf("driv", "rid", "road", "highw", "speed", "stree", "race", "journ", "gaad", "gadd", "raast", "safar", "manzil", "musaf", "गाड़ी", "रास्त", "सफर", "मंजिल", "मुसाफ"),
-        emojis = listOf("🏎️", "🚗", "🚙", "🏍️", "🛵", "🛣️", "🚦", "🌆", "🏙️", "✈️", "🛫", "🚂", "🚢", "🗺️", "🧭", "💨", "🌍"),
+        emojis = listOf("🏎️", "🚗", "🏍️", "🛣️", "🚦", "🌆", "🏙️", "✈️", "🗺️", "🧭", "💨", "🌍"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HYPE,
@@ -462,7 +634,7 @@ private val EMOJI_CATEGORIES = listOf(
             "राजा", "रानी", "बादशाह", "पैसा", "पैसे", "सोना", "हीरा", "जीत", "शान", "शेर", "ताकत", "दौलत", "शोहरत", "सुल्तान",
         ),
         stems = listOf("king", "queen", "crown", "money", "gold", "diam", "boss", "champ", "legen", "royal", "badsh", "paisa", "daulat", "sultan", "बादश", "पैस", "दौलत", "सुल्तान"),
-        emojis = listOf("👑", "💎", "💍", "💸", "💰", "💵", "💳", "🏆", "🥇", "🎖️", "🕶️", "😎", "🦁", "🦅", "💯", "🔝", "🥂"),
+        emojis = listOf("👑", "💎", "💍", "💸", "💰", "💵", "🏆", "🥇", "🕶️", "😎", "🦁", "🦅", "💯", "🥂"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HYPE,
@@ -475,7 +647,7 @@ private val EMOJI_CATEGORIES = listOf(
             "ज़हर", "जहर", "पागल", "दीवाना", "दीवानी", "जुनून", "नशा", "शैतान", "खतरा", "खून", "दुश्मन", "बदला", "गुस्सा", "तबाही",
         ),
         stems = listOf("devil", "demon", "toxic", "pois", "dang", "kill", "craz", "savag", "monst", "vill", "pagal", "deewan", "junoon", "nasha", "shait", "पागल", "दीवान", "जुनून", "शैतान", "खतर"),
-        emojis = listOf("😈", "👿", "💀", "☠️", "👻", "🤡", "🃏", "🌪️", "🐍", "🦂", "🕷️", "🖤", "🩸", "⛓️", "💣", "😤", "😡", "🤯", "🤪"),
+        emojis = listOf("😈", "👿", "💀", "👻", "🃏", "🌪️", "🐍", "🖤", "🩸", "⛓️", "💣", "😤", "🤯", "🤪"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -488,7 +660,7 @@ private val EMOJI_CATEGORIES = listOf(
             "ख़्वाब", "ख्वाब", "सपना", "सपने", "नींद", "बादल", "उड़ना", "उड़ान", "पंख", "आज़ाद", "आजाद", "जादू", "हवा", "हवाएं", "परी",
         ),
         stems = listOf("dream", "sleep", "cloud", "float", "wing", "free", "magic", "khwa", "sapn", "neend", "baad", "udaa", "aaza", "jaad", "ख्वाब", "ख़्वाब", "सपन", "बादल", "उड़", "आजाद", "आज़ाद", "जादू"),
-        emojis = listOf("💭", "💤", "😴", "☁️", "⛅", "🕊️", "🦅", "🪽", "🎈", "🪁", "🪄", "🔮", "🦄", "🧚", "🌬️"),
+        emojis = listOf("💭", "💤", "😴", "☁️", "⛅", "🕊️", "🦅", "🪽", "🎈", "🪄", "🔮", "🧚", "🌬️"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -499,7 +671,7 @@ private val EMOJI_CATEGORIES = listOf(
             "ठंड", "ठंडा", "ठंडी", "बर्फ", "बर्फ़", "सर्दी", "सर्द", "मौसम", "कोहरा", "धुंध",
         ),
         stems = listOf("cold", "freez", "froz", "snow", "wint", "chill", "frost", "thand", "barf", "sard", "ठंड", "बर्फ", "सर्द"),
-        emojis = listOf("❄️", "🧊", "🥶", "☃️", "⛄", "🌨️", "🌬️", "🏔️", "🫧", "🩵", "🤍"),
+        emojis = listOf("❄️", "🧊", "🥶", "🌨️", "🌬️", "🏔️", "🫧", "🩵", "🤍"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -512,7 +684,7 @@ private val EMOJI_CATEGORIES = listOf(
             "पल", "वक़्त", "वक्त", "समय", "लम्हा", "लम्हे", "इंतज़ार", "इंतजार", "कल", "आज", "याद", "यादें", "कहानी", "दास्तान", "ज़िंदगी", "जिंदगी",
         ),
         stems = listOf("time", "clock", "wait", "momen", "memor", "remem", "waqt", "lamh", "intez", "yaad", "kahan", "zindag", "वक़्त", "वक्त", "लम्ह", "इंतज", "याद", "कहान", "ज़िंदग", "जिंदग"),
-        emojis = listOf("⏳", "⌛", "⏰", "🕰️", "⏱️", "♾️", "📸", "🎞️", "📖", "📝", "🔄"),
+        emojis = listOf("⏳", "⌛", "⏰", "🕰️", "♾️", "📸", "🎞️", "📖", "📝"),
     ),
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
@@ -525,7 +697,7 @@ private val EMOJI_CATEGORIES = listOf(
             "बात", "बातें", "नाम", "पुकार", "बोल", "सुन", "सुनो", "कहना", "राज़", "राज", "खामोश", "खामोशी", "चुप", "अल्फ़ाज़", "लफ़्ज़",
         ),
         stems = listOf("call", "phon", "text", "messag", "talk", "whisp", "secr", "baat", "puka", "khamo", "alfaa", "बात", "पुकार", "खामोश", "अल्फ़"),
-        emojis = listOf("💬", "📱", "📞", "☎️", "💌", "📩", "🗣️", "🤫", "🤐", "👂", "🔔"),
+        emojis = listOf("💬", "📱", "📞", "💌", "📩", "🗣️", "🤫", "🔔"),
     ),
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
@@ -537,7 +709,7 @@ private val EMOJI_CATEGORIES = listOf(
             "खुदा", "ख़ुदा", "रब", "रब्बा", "दुआ", "किस्मत", "क़िस्मत", "नसीब", "फरिश्ता", "भगवान", "मौला", "इबादत", "रूह", "मन्नत", "सजदा",
         ),
         stems = listOf("angel", "pray", "bless", "destin", "miracl", "khuda", "rabba", "kismat", "qismat", "naseeb", "ibada", "mannat", "sajda", "खुदा", "ख़ुदा", "किस्म", "नसीब", "इबाद", "मन्नत"),
-        emojis = listOf("🪽", "🙏", "👼", "😇", "✨", "🕊️", "🕯️", "🧿", "🪬", "🤍", "🌟"),
+        emojis = listOf("🪽", "🙏", "👼", "😇", "✨", "🕊️", "🕯️", "🧿", "🤍", "🌟"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -548,7 +720,7 @@ private val EMOJI_CATEGORIES = listOf(
             "शराब", "जाम", "पैमाना", "चाय", "पीना", "मदहोश",
         ),
         stems = listOf("wine", "drink", "drunk", "bottl", "champag", "whisk", "coff", "sharab", "sharaab", "madhos", "शराब", "मदहोश"),
-        emojis = listOf("🍷", "🥂", "🍸", "🍹", "🥃", "🍺", "🍾", "☕", "🍵", "🧋", "💨"),
+        emojis = listOf("🍷", "🥂", "🍸", "🍹", "🥃", "🍾", "☕", "🍵", "🧋"),
     ),
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
@@ -560,7 +732,7 @@ private val EMOJI_CATEGORIES = listOf(
             "हाथ", "हाथों", "छूना", "थाम", "वादा", "कसम", "क़सम", "भरोसा", "साथ", "करीब", "क़रीब", "पास", "गले",
         ),
         stems = listOf("hand", "touch", "hold", "promis", "togeth", "haath", "waada", "kasam", "bharos", "karee", "हाथ", "वादा", "कसम", "भरोस", "करीब"),
-        emojis = listOf("🤝", "🤞", "🫶", "🫂", "🙌", "👏", "🤙", "✌️", "🤟", "🤌", "🤍"),
+        emojis = listOf("🤝", "🤞", "🫶", "🫂", "🙌", "✌️", "🤟", "🤍"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HYPE,
@@ -573,7 +745,7 @@ private val EMOJI_CATEGORIES = listOf(
             "जंग", "लड़ाई", "हिम्मत", "हौसला", "मेहनत", "योद्धा", "शिकार", "निशाना", "गोली", "बंदूक", "तलवार", "बाज़ी",
         ),
         stems = listOf("fight", "battl", "warri", "stron", "hustl", "grind", "victo", "fearl", "himmat", "hausl", "mehnat", "bandook", "लड़ाई", "हिम्मत", "हौसल", "मेहनत"),
-        emojis = listOf("⚔️", "🛡️", "🥊", "🏹", "🎯", "💪", "🦾", "🦁", "🐺", "🦅", "🚀", "🏁", "🏆", "🔥", "⚡"),
+        emojis = listOf("⚔️", "🛡️", "🥊", "🎯", "💪", "🦁", "🐺", "🦅", "🚀", "🏁", "🏆", "🔥", "⚡"),
     ),
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
@@ -586,7 +758,7 @@ private val EMOJI_CATEGORIES = listOf(
             "शर्म", "शर्मा", "प्यारी", "खूबसूरत", "ख़ूबसूरत", "सुंदर", "अदा", "नखरे", "नखरा", "मीठा", "मीठी", "इशारा",
         ),
         stems = listOf("blush", "cute", "prett", "beaut", "gorge", "sweet", "flirt", "sharm", "khubsu", "khoobsu", "nakhra", "nakhr", "खूबसूर", "सुंदर", "नखर"),
-        emojis = listOf("🫣", "🤭", "😳", "🥺", "🫠", "😏", "😉", "😜", "🥰", "💓", "🎀", "🧸", "🍓", "🍒", "🍯", "🌸"),
+        emojis = listOf("🫣", "🤭", "😳", "🥺", "🫠", "😏", "😉", "🥰", "💓", "🎀", "🧸", "🍓", "🍒", "🌸"),
     ),
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
@@ -599,7 +771,7 @@ private val EMOJI_CATEGORIES = listOf(
             "दिमाग", "सोच", "उलझन", "पहेली", "सवाल", "क्यों", "कैसे", "कहाँ", "भूल", "ख़याल", "ख्याल",
         ),
         stems = listOf("think", "though", "confus", "dizz", "spinn", "quest", "dimaa", "uljh", "sawa", "khayaa", "दिमाग", "उलझ", "सवाल", "खयाल", "ख़याल"),
-        emojis = listOf("😵‍💫", "🤯", "🤔", "😶‍🌫️", "🫥", "🫤", "😕", "🙃", "🌀", "💭", "❓"),
+        emojis = listOf("😵‍💫", "🤯", "🤔", "😶‍🌫️", "🫥", "🫤", "😕", "🙃", "🌀", "💭"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
@@ -611,7 +783,7 @@ private val EMOJI_CATEGORIES = listOf(
             "घर", "कमरा", "दरवाज़ा", "खिड़की", "दोस्त", "दोस्ती", "यार", "यारी", "भाई", "अपने", "परिवार", "दुनिया",
         ),
         stems = listOf("home", "hous", "frien", "famil", "squad", "dost", "yaar", "pariv", "duniy", "दोस्त", "यारी", "परिवार", "दुनिया"),
-        emojis = listOf("🏠", "🏡", "🫂", "👯", "🫶", "🤝", "🤜", "🤛", "🌍", "❤️", "🎉"),
+        emojis = listOf("🏠", "🏡", "🫂", "👯", "🫶", "🤝", "🌍", "💜", "🎉"),
     ),
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
@@ -623,12 +795,12 @@ private val EMOJI_CATEGORIES = listOf(
             "रंग", "रंगीन", "लाल", "नीला", "काला", "सफेद", "गुलाबी", "तस्वीर", "आईना", "शीशा", "चांदी",
         ),
         stems = listOf("colo", "paint", "pictu", "mirro", "rang", "gulab", "tasve", "aaina", "sheesh", "रंग", "तस्वीर", "आईन", "शीश"),
-        emojis = listOf("🌈", "🎨", "🔮", "🪩", "✨", "💫", "🫧", "🦋", "🪞", "🖼️", "💙", "💜", "🩷", "🩵", "🖤", "🤍"),
+        emojis = listOf("🌈", "🎨", "🔮", "🪩", "✨", "💫", "🫧", "🦋", "🪞", "💜", "🩷", "🩵", "🖤", "🤍"),
     ),
 )
 
 private val MOOD_FALLBACK_POOLS: Map<SongMood, List<String>> = mapOf(
-    SongMood.ROMANTIC to listOf("❤️", "💖", "💗", "💕", "💘", "🫶", "🥰", "😍", "🌹", "🦋", "✨", "🤍", "🩷", "💌", "🫂"),
+    SongMood.ROMANTIC to listOf("💜", "💖", "💗", "💕", "💘", "🫶", "🥰", "😍", "🌹", "🦋", "✨", "🤍", "🩷", "💌", "🫂"),
     SongMood.HEARTBREAK to listOf("💔", "❤️‍🩹", "😢", "🥹", "😔", "🥀", "🖤", "🌧️", "💧", "🌙", "🌫️", "🕯️", "💭", "⏳"),
     SongMood.HYPE to listOf("🔥", "⚡", "💥", "👑", "💎", "😎", "😈", "🚀", "🏆", "💯", "🦁", "🏎️", "🔊", "🪩", "🎯"),
     SongMood.NIGHT_CHILL to listOf("🌙", "✨", "⭐", "🌟", "🌌", "🌃", "🌊", "🫧", "☁️", "💭", "🎧", "🕊️", "🦋", "💫", "🔮"),
@@ -828,7 +1000,7 @@ private fun TypingIndicatorRow(alignRight: Boolean) {
     }
 }
 
-// ---------- Chat Bubble Row ----------
+// ---------- Shared TimedWord + Container Wrapper ----------
 
 private data class TimedWord(
     val text: String,
@@ -836,27 +1008,33 @@ private data class TimedWord(
     val endMs: Long,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatBubbleLyricRow(
+private fun ChatBubbleOrWidgetRow(
+    index: Int,
     vLine: VLine,
+    plan: BubblePlan,
     nextStartMs: Long?,
     gloss: String?,
-    emoji: String,
     posMs: Long,
+    playing: Boolean,
     isLineActive: Boolean,
     isPast: Boolean,
-    alignRight: Boolean,
     latinFirst: Boolean,
-    typography: LyricTypography,
     onTap: () -> Unit,
 ) {
+    val alignRight = plan.alignRight
     val swingAngle = remember { Animatable(0f) }
     val popScale = remember { Animatable(1f) }
     val slideY = remember { Animatable(0f) }
-    val bgVocal = vLine.background?.text?.takeIf { it.isNotBlank() }
 
-    val timedWords = remember(vLine, nextStartMs) {
+    val lineDurationMs = remember(vLine, nextStartMs) {
+        val estEnd = vLine.sungUntilMs?.takeIf { it > vLine.timeMs + 300L }
+            ?: nextStartMs?.let { (it - 220L).coerceAtLeast(vLine.timeMs + 700L) }
+            ?: (vLine.timeMs + 2800L)
+        (estEnd - vLine.timeMs).coerceIn(650L, 9000L)
+    }
+
+    val timedWords = remember(vLine, nextStartMs, lineDurationMs) {
         if (vLine.words.isNotEmpty()) {
             vLine.words.mapIndexed { wIdx, w ->
                 val fallbackEnd = vLine.words.getOrNull(wIdx + 1)?.startMs
@@ -870,18 +1048,14 @@ private fun ChatBubbleLyricRow(
             if (split.isEmpty()) {
                 emptyList()
             } else {
-                val estEnd = vLine.sungUntilMs?.takeIf { it > vLine.timeMs + 300L }
-                    ?: nextStartMs?.let { (it - 220L).coerceAtLeast(vLine.timeMs + 700L) }
-                    ?: (vLine.timeMs + 2800L)
-                val totalDur = (estEnd - vLine.timeMs).coerceIn(650L, 6500L)
                 val totalChars = split.sumOf { it.length.coerceAtLeast(2) }.coerceAtLeast(1)
                 var cursor = vLine.timeMs
                 split.map { token ->
-                    val share = ((token.length.coerceAtLeast(2).toFloat() / totalChars) * totalDur)
+                    val share = ((token.length.coerceAtLeast(2).toFloat() / totalChars) * lineDurationMs)
                         .toLong()
                         .coerceAtLeast(90L)
                     val start = cursor
-                    val end = (cursor + share).coerceAtMost(vLine.timeMs + totalDur)
+                    val end = (cursor + share).coerceAtMost(vLine.timeMs + lineDurationMs)
                     cursor = end
                     TimedWord(text = token, startMs = start, endMs = end)
                 }
@@ -891,23 +1065,24 @@ private fun ChatBubbleLyricRow(
 
     LaunchedEffect(isLineActive) {
         if (isLineActive) {
-            val initialTilt = if (alignRight) 8.0f else -8.0f
+            val tiltMag = if (plan.widgetKind == ChatWidgetKind.STANDARD) 7.8f else 5.2f
+            val initialTilt = if (alignRight) tiltMag else -tiltMag
             swingAngle.snapTo(initialTilt)
-            popScale.snapTo(0.84f)
-            slideY.snapTo(28f)
+            popScale.snapTo(0.86f)
+            slideY.snapTo(26f)
 
             launch {
                 swingAngle.animateTo(
                     targetValue = 0f,
                     animationSpec = spring(
-                        dampingRatio = 0.36f,
+                        dampingRatio = 0.38f,
                         stiffness = 230f,
                     ),
                 )
             }
             launch {
                 popScale.animateTo(
-                    targetValue = 1.03f,
+                    targetValue = 1.025f,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
                         stiffness = 320f,
@@ -925,7 +1100,7 @@ private fun ChatBubbleLyricRow(
             }
         } else {
             launch { swingAngle.animateTo(0f, tween(220)) }
-            launch { popScale.animateTo(if (isPast) 0.94f else 0.91f, tween(260)) }
+            launch { popScale.animateTo(if (isPast) 0.95f else 0.92f, tween(260)) }
             launch { slideY.animateTo(0f, tween(220)) }
         }
     }
@@ -933,8 +1108,8 @@ private fun ChatBubbleLyricRow(
     val bubbleAlpha by animateFloatAsState(
         targetValue = when {
             isLineActive -> 1f
-            isPast -> 0.56f
-            else -> 0.34f
+            isPast -> 0.58f
+            else -> 0.35f
         },
         animationSpec = tween(260),
         label = "bubbleAlpha",
@@ -942,28 +1117,172 @@ private fun ChatBubbleLyricRow(
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            isLineActive && alignRight -> OutgoingPurpleBorderActive.copy(alpha = 0.68f)
+            isLineActive && alignRight -> OutgoingPurpleBorderActive.copy(alpha = 0.72f)
             isLineActive -> Color.White.copy(alpha = 0.42f)
-            alignRight -> OutgoingPurpleBorderDim.copy(alpha = 0.24f)
-            else -> Color.White.copy(alpha = 0.12f)
+            alignRight -> OutgoingPurpleBorderDim.copy(alpha = 0.25f)
+            else -> Color.White.copy(alpha = 0.13f)
         },
         animationSpec = tween(260),
         label = "borderColor",
     )
 
-    val bubbleShape = remember(alignRight) {
+    val glowColor = if (alignRight) OutgoingPurpleGlow else Color(0xFFC084FC)
+
+    val animatedContainerModifier = Modifier
+        .graphicsLayer {
+            transformOrigin = if (alignRight) {
+                TransformOrigin(1f, 0.90f)
+            } else {
+                TransformOrigin(0f, 0.90f)
+            }
+            rotationZ = swingAngle.value
+            scaleX = popScale.value
+            scaleY = popScale.value
+            translationY = slideY.value
+            alpha = bubbleAlpha
+        }
+        .drawBehind {
+            if (isLineActive) {
+                val glowRadius = size.maxDimension.coerceAtLeast(1f) * 0.76f
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = if (alignRight) 0.36f else 0.22f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = glowRadius,
+                    ),
+                    cornerRadius = CornerRadius(26.dp.toPx(), 26.dp.toPx()),
+                )
+            }
+        }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (alignRight) Arrangement.End else Arrangement.Start,
+    ) {
+        when (plan.widgetKind) {
+            ChatWidgetKind.APPLE_MAP -> {
+                AppleMapLyricWidget(
+                    index = index,
+                    vLine = vLine,
+                    plan = plan,
+                    timedWords = timedWords,
+                    gloss = gloss,
+                    posMs = posMs,
+                    playing = playing,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    latinFirst = latinFirst,
+                    borderColor = borderColor,
+                    containerModifier = animatedContainerModifier,
+                    onTap = onTap,
+                )
+            }
+
+            ChatWidgetKind.VOICE_NOTE -> {
+                VoiceNoteLyricWidget(
+                    index = index,
+                    vLine = vLine,
+                    plan = plan,
+                    timedWords = timedWords,
+                    gloss = gloss,
+                    lineDurationMs = lineDurationMs,
+                    posMs = posMs,
+                    playing = playing,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    latinFirst = latinFirst,
+                    borderColor = borderColor,
+                    containerModifier = animatedContainerModifier,
+                    onTap = onTap,
+                )
+            }
+
+            ChatWidgetKind.MEMORY_CARD -> {
+                MemoryPhotoLyricWidget(
+                    index = index,
+                    vLine = vLine,
+                    plan = plan,
+                    timedWords = timedWords,
+                    gloss = gloss,
+                    posMs = posMs,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    latinFirst = latinFirst,
+                    borderColor = borderColor,
+                    containerModifier = animatedContainerModifier,
+                    onTap = onTap,
+                )
+            }
+
+            ChatWidgetKind.VINYL_LINK -> {
+                VinylTrackLyricWidget(
+                    vLine = vLine,
+                    plan = plan,
+                    timedWords = timedWords,
+                    gloss = gloss,
+                    posMs = posMs,
+                    playing = playing,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    latinFirst = latinFirst,
+                    borderColor = borderColor,
+                    containerModifier = animatedContainerModifier,
+                    onTap = onTap,
+                )
+            }
+
+            ChatWidgetKind.STANDARD -> {
+                StandardChatBubble(
+                    vLine = vLine,
+                    plan = plan,
+                    timedWords = timedWords,
+                    gloss = gloss,
+                    posMs = posMs,
+                    isLineActive = isLineActive,
+                    isPast = isPast,
+                    latinFirst = latinFirst,
+                    borderColor = borderColor,
+                    containerModifier = animatedContainerModifier,
+                    onTap = onTap,
+                )
+            }
+        }
+    }
+}
+
+// ---------- 1. Standard Grouped Chat Bubble + Tapback Reaction ----------
+
+@Composable
+private fun StandardChatBubble(
+    vLine: VLine,
+    plan: BubblePlan,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    posMs: Long,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    latinFirst: Boolean,
+    borderColor: Color,
+    containerModifier: Modifier,
+    onTap: () -> Unit,
+) {
+    val alignRight = plan.alignRight
+    val bubbleShape = remember(alignRight, plan.isFirstInBurst, plan.isLastInBurst) {
         if (alignRight) {
             RoundedCornerShape(
                 topStart = 22.dp,
-                topEnd = 22.dp,
+                topEnd = if (plan.isFirstInBurst) 22.dp else 10.dp,
                 bottomStart = 22.dp,
-                bottomEnd = 5.dp,
+                bottomEnd = if (plan.isLastInBurst) 5.dp else 10.dp,
             )
         } else {
             RoundedCornerShape(
-                topStart = 22.dp,
+                topStart = if (plan.isFirstInBurst) 22.dp else 10.dp,
                 topEnd = 22.dp,
-                bottomStart = 5.dp,
+                bottomStart = if (plan.isLastInBurst) 5.dp else 10.dp,
                 bottomEnd = 22.dp,
             )
         }
@@ -985,56 +1304,34 @@ private fun ChatBubbleLyricRow(
             )
             isLineActive -> Brush.verticalGradient(
                 colors = listOf(
-                    IncomingGlassTop.copy(alpha = 0.86f),
-                    IncomingGlassBottom.copy(alpha = 0.78f),
+                    IncomingGlassTop.copy(alpha = 0.88f),
+                    IncomingGlassBottom.copy(alpha = 0.80f),
                 ),
             )
             else -> Brush.verticalGradient(
                 colors = listOf(
-                    IncomingGlassTop.copy(alpha = 0.46f),
-                    IncomingGlassBottom.copy(alpha = 0.38f),
+                    IncomingGlassTop.copy(alpha = 0.48f),
+                    IncomingGlassBottom.copy(alpha = 0.40f),
                 ),
             )
         }
     }
 
-    val glowColor = if (alignRight) OutgoingPurpleGlow else Color.White
+    val showTapback = plan.tapbackEmoji != null && (isLineActive || isPast)
+    val tapbackScale by animateFloatAsState(
+        targetValue = if (showTapback) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.42f,
+            stiffness = 380f,
+        ),
+        label = "tapbackScale",
+    )
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (alignRight) Arrangement.End else Arrangement.Start,
-    ) {
+    Box(modifier = containerModifier) {
         Box(
             modifier = Modifier
-                .widthIn(max = 314.dp)
-                .graphicsLayer {
-                    transformOrigin = if (alignRight) {
-                        TransformOrigin(1f, 0.90f)
-                    } else {
-                        TransformOrigin(0f, 0.90f)
-                    }
-                    rotationZ = swingAngle.value
-                    scaleX = popScale.value
-                    scaleY = popScale.value
-                    translationY = slideY.value
-                    alpha = bubbleAlpha
-                }
-                .drawBehind {
-                    if (isLineActive) {
-                        val glowRadius = size.maxDimension.coerceAtLeast(1f) * 0.76f
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    glowColor.copy(alpha = if (alignRight) 0.36f else 0.20f),
-                                    Color.Transparent,
-                                ),
-                                center = center,
-                                radius = glowRadius,
-                            ),
-                            cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                        )
-                    }
-                }
+                .padding(top = if (plan.tapbackEmoji != null) 10.dp else 0.dp)
+                .widthIn(max = 312.dp)
                 .clip(bubbleShape)
                 .background(bubbleFill)
                 .border(
@@ -1047,113 +1344,946 @@ private fun ChatBubbleLyricRow(
                     indication = null,
                     onClick = onTap,
                 )
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
-            Column(
-                horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
+            LyricContentBlock(
+                vLine = vLine,
+                timedWords = timedWords,
+                gloss = gloss,
+                emoji = plan.emoji,
+                posMs = posMs,
+                isLineActive = isLineActive,
+                isPast = isPast,
+                alignRight = alignRight,
+                latinFirst = latinFirst,
+            )
+        }
+
+        if (plan.tapbackEmoji != null && tapbackScale > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .align(if (alignRight) Alignment.TopStart else Alignment.TopEnd)
+                    .graphicsLayer {
+                        scaleX = tapbackScale
+                        scaleY = tapbackScale
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        if (alignRight) Color(0xFF2B1C42) else Color(0xFF282834),
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = OutgoingPurpleBorderActive.copy(alpha = 0.55f),
+                        shape = CircleShape,
+                    )
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                if (latinFirst && gloss != null) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(
-                            space = 6.dp,
-                            alignment = if (alignRight) Alignment.End else Alignment.Start,
+                BasicText(
+                    text = plan.tapbackEmoji,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Default,
+                        fontStyle = FontStyle.Normal,
+                        fontSize = 13.sp,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+// ---------- 2. Apple Maps Live Location Widget ----------
+
+@Composable
+private fun AppleMapLyricWidget(
+    index: Int,
+    vLine: VLine,
+    plan: BubblePlan,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    posMs: Long,
+    playing: Boolean,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    latinFirst: Boolean,
+    borderColor: Color,
+    containerModifier: Modifier,
+    onTap: () -> Unit,
+) {
+    val alignRight = plan.alignRight
+    val cardShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (alignRight) 22.dp else 6.dp,
+        bottomEnd = if (alignRight) 6.dp else 22.dp,
+    )
+
+    val infinite = rememberInfiniteTransition(label = "appleMapBeacon")
+    val pulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "beaconPulse",
+    )
+
+    val activePulse = if (isLineActive && playing) pulse else 0.25f
+
+    Column(
+        modifier = containerModifier
+            .widthIn(min = 252.dp, max = 304.dp)
+            .clip(cardShape)
+            .background(if (isLineActive) WidgetCardSurface else WidgetCardSurfaceDim)
+            .border(
+                width = if (isLineActive) 1.3.dp else 0.8.dp,
+                color = borderColor,
+                shape = cardShape,
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+            ),
+    ) {
+        // Dark Apple Maps Vector Preview
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(122.dp),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val shift = ((index * 19) % 30) / 100f
+
+                // Base dark Apple Maps asphalt canvas
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF131826), Color(0xFF0E1320)),
+                    ),
+                )
+
+                // Subtle night park patch
+                drawRoundRect(
+                    color = Color(0xFF142A27).copy(alpha = 0.72f),
+                    topLeft = Offset(w * 0.06f, h * 0.10f),
+                    size = Size(w * 0.28f, h * 0.34f),
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                )
+
+                // Night river / waterfront curve
+                val river = Path().apply {
+                    moveTo(w * 0.72f, 0f)
+                    cubicTo(w * 0.65f, h * 0.35f, w * 0.88f, h * 0.62f, w * 0.78f, h)
+                    lineTo(w, h)
+                    lineTo(w, 0f)
+                    close()
+                }
+                drawPath(path = river, color = Color(0xFF14243D).copy(alpha = 0.82f))
+
+                // City block subtle fills
+                drawRoundRect(
+                    color = Color(0xFF1B2236),
+                    topLeft = Offset(w * 0.38f, h * 0.16f),
+                    size = Size(w * 0.22f, h * 0.28f),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = Color(0xFF1B2236),
+                    topLeft = Offset(w * 0.12f, h * 0.56f),
+                    size = Size(w * 0.26f, h * 0.30f),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                )
+
+                // Secondary streets
+                val minorRoad = Color(0xFF28314A)
+                drawLine(minorRoad, Offset(0f, h * 0.26f), Offset(w, h * 0.20f), strokeWidth = 2.dp.toPx())
+                drawLine(minorRoad, Offset(0f, h * 0.74f), Offset(w, h * 0.66f), strokeWidth = 2.dp.toPx())
+                drawLine(minorRoad, Offset(w * 0.22f, 0f), Offset(w * 0.30f, h), strokeWidth = 2.dp.toPx())
+                drawLine(minorRoad, Offset(w * 0.62f, 0f), Offset(w * 0.56f, h), strokeWidth = 2.dp.toPx())
+
+                // Main Apple Maps avenues
+                val majorRoad = Color(0xFF394568)
+                drawLine(majorRoad, Offset(0f, h * 0.48f), Offset(w, h * 0.42f), strokeWidth = 4.5.dp.toPx())
+                drawLine(majorRoad, Offset(w * 0.42f, 0f), Offset(w * 0.49f, h), strokeWidth = 4.dp.toPx())
+
+                // Glowing purple dashed route path
+                val pinCenter = Offset(w * (0.46f + shift * 0.35f), h * 0.46f)
+                val routePath = Path().apply {
+                    moveTo(w * 0.08f, h * 0.76f)
+                    quadraticBezierTo(w * 0.28f, h * 0.50f, pinCenter.x, pinCenter.y)
+                }
+                drawPath(
+                    path = routePath,
+                    color = OutgoingPurpleTop.copy(alpha = if (isLineActive) 0.42f else 0.18f),
+                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                )
+                drawPath(
+                    path = routePath,
+                    color = Color(0xFFE9D5FF).copy(alpha = if (isLineActive) 0.90f else 0.45f),
+                    style = Stroke(
+                        width = 2.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                    ),
+                )
+
+                // Pulsing live location radar ring
+                val ringRadius = (10.dp.toPx() + 30.dp.toPx() * activePulse)
+                drawCircle(
+                    color = OutgoingPurpleTop.copy(alpha = (1f - activePulse) * 0.48f),
+                    radius = ringRadius,
+                    center = pinCenter,
+                )
+                drawCircle(
+                    color = OutgoingPurpleBorderActive.copy(alpha = (1f - activePulse) * 0.70f),
+                    radius = ringRadius,
+                    center = pinCenter,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+
+                // Crisp Apple-style location beacon dot
+                drawCircle(
+                    color = Color.White,
+                    radius = 8.dp.toPx(),
+                    center = pinCenter,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFC084FC), OutgoingPurpleBottom),
+                        center = pinCenter,
+                        radius = 6.dp.toPx(),
+                    ),
+                    radius = 5.8.dp.toPx(),
+                    center = pinCenter,
+                )
+            }
+
+            // Top-left frosted Apple Maps badge
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isLineActive) Color(0xFF4ADE80) else Color(0xFFC084FC)),
+                )
+                BasicText(
+                    text = "MAPS · LIVE",
+                    style = TextStyle(
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+            }
+        }
+
+        // Frosted Footer with Location Subtitle + Synced Lyrics
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (alignRight) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                OutgoingPurpleBottom.copy(alpha = if (isLineActive) 0.88f else 0.52f),
+                                Color(0xFF4C1D95).copy(alpha = if (isLineActive) 0.92f else 0.58f),
+                            ),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF262634).copy(alpha = 0.94f),
+                                Color(0xFF1A1A25).copy(alpha = 0.96f),
+                            ),
+                        )
+                    },
+                )
+                .padding(horizontal = 15.dp, vertical = 11.dp),
+            horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
+        ) {
+            BasicText(
+                text = plan.mapLocationLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = OutgoingPurpleBorderActive.copy(alpha = 0.92f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.4.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            LyricContentBlock(
+                vLine = vLine,
+                timedWords = timedWords,
+                gloss = gloss,
+                emoji = plan.emoji,
+                posMs = posMs,
+                isLineActive = isLineActive,
+                isPast = isPast,
+                alignRight = alignRight,
+                latinFirst = latinFirst,
+            )
+        }
+    }
+}
+
+// ---------- 3. iMessage Voice Note Waveform Widget ----------
+
+@Composable
+private fun VoiceNoteLyricWidget(
+    index: Int,
+    vLine: VLine,
+    plan: BubblePlan,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    lineDurationMs: Long,
+    posMs: Long,
+    playing: Boolean,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    latinFirst: Boolean,
+    borderColor: Color,
+    containerModifier: Modifier,
+    onTap: () -> Unit,
+) {
+    val alignRight = plan.alignRight
+    val cardShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (alignRight) 22.dp else 6.dp,
+        bottomEnd = if (alignRight) 6.dp else 22.dp,
+    )
+
+    val infinite = rememberInfiniteTransition(label = "voiceWave")
+    val wavePhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI.toFloat()),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "wavePhase",
+    )
+
+    val barHeights = remember(index) {
+        List(22) { b ->
+            val raw = abs(sin((b + 1) * 0.72f + index * 1.3f))
+            0.25f + raw * 0.75f
+        }
+    }
+
+    val lineProgress = remember(posMs, vLine.timeMs, lineDurationMs, isLineActive, isPast) {
+        when {
+            isPast -> 1f
+            !isLineActive -> 0f
+            else -> ((posMs - vLine.timeMs).toFloat() / lineDurationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+        }
+    }
+
+    val secs = ((lineDurationMs / 1000L).coerceIn(1L, 59L)).toInt()
+    val durationLabel = remember(secs) { "0:${secs.toString().padStart(2, '0')}" }
+
+    val cardFill = remember(isLineActive, alignRight) {
+        when {
+            alignRight && isLineActive -> Brush.linearGradient(
+                colors = listOf(OutgoingPurpleTop.copy(alpha = 0.94f), OutgoingPurpleBottom.copy(alpha = 0.90f)),
+            )
+            alignRight -> Brush.linearGradient(
+                colors = listOf(OutgoingPurpleDimTop.copy(alpha = 0.70f), OutgoingPurpleDimBottom.copy(alpha = 0.60f)),
+            )
+            isLineActive -> Brush.linearGradient(
+                colors = listOf(Color(0xFF333042).copy(alpha = 0.92f), Color(0xFF1F1E2A).copy(alpha = 0.90f)),
+            )
+            else -> Brush.linearGradient(
+                colors = listOf(IncomingGlassTop.copy(alpha = 0.52f), IncomingGlassBottom.copy(alpha = 0.44f)),
+            )
+        }
+    }
+
+    Column(
+        modifier = containerModifier
+            .widthIn(min = 248.dp, max = 308.dp)
+            .clip(cardShape)
+            .background(cardFill)
+            .border(
+                width = if (isLineActive) 1.2.dp else 0.8.dp,
+                color = borderColor,
+                shape = cardShape,
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+            )
+            .padding(horizontal = 15.dp, vertical = 12.dp),
+        horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
+    ) {
+        // Voice waveform bar row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Play / Active indicator circle
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (isLineActive) 0.24f else 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(12.dp)) {
+                    if (isLineActive && playing) {
+                        val barW = size.width * 0.26f
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(size.width * 0.16f, 0f),
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(size.width * 0.58f, 0f),
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        )
+                    } else {
+                        val playPath = Path().apply {
+                            moveTo(size.width * 0.20f, 0f)
+                            lineTo(size.width * 0.95f, size.height * 0.5f)
+                            lineTo(size.width * 0.20f, size.height)
+                            close()
+                        }
+                        drawPath(playPath, color = Color.White)
+                    }
+                }
+            }
+
+            // Live animated audio bars
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(26.dp),
+            ) {
+                val count = barHeights.size
+                val slotW = size.width / count
+                val barW = (slotW * 0.54f).coerceIn(2.dp.toPx(), 4.dp.toPx())
+                val centerY = size.height / 2f
+
+                barHeights.forEachIndexed { idx, baseH ->
+                    val frac = idx.toFloat() / count
+                    val isPlayed = frac <= lineProgress
+                    val animBoost = if (isLineActive && playing) {
+                        0.72f + 0.28f * ((sin(wavePhase + idx * 0.55f) + 1f) * 0.5f)
+                    } else {
+                        1f
+                    }
+                    val h = (size.height * baseH * animBoost).coerceAtLeast(4.dp.toPx())
+                    val x = idx * slotW + (slotW - barW) / 2f
+                    drawRoundRect(
+                        color = if (isPlayed) {
+                            Color.White
+                        } else {
+                            Color.White.copy(alpha = 0.34f)
+                        },
+                        topLeft = Offset(x, centerY - h / 2f),
+                        size = Size(barW, h),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                    )
+                }
+            }
+
+            BasicText(
+                text = durationLabel,
+                style = TextStyle(
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(9.dp))
+
+        // Thin glass transcript divider
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.7.dp)
+                .background(Color.White.copy(alpha = 0.18f)),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LyricContentBlock(
+            vLine = vLine,
+            timedWords = timedWords,
+            gloss = gloss,
+            emoji = plan.emoji,
+            posMs = posMs,
+            isLineActive = isLineActive,
+            isPast = isPast,
+            alignRight = alignRight,
+            latinFirst = latinFirst,
+        )
+    }
+}
+
+// ---------- 4. Live Photo / Aesthetic Memory Card Widget ----------
+
+@Composable
+private fun MemoryPhotoLyricWidget(
+    index: Int,
+    vLine: VLine,
+    plan: BubblePlan,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    posMs: Long,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    latinFirst: Boolean,
+    borderColor: Color,
+    containerModifier: Modifier,
+    onTap: () -> Unit,
+) {
+    val alignRight = plan.alignRight
+    val cardShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (alignRight) 22.dp else 6.dp,
+        bottomEnd = if (alignRight) 6.dp else 22.dp,
+    )
+
+    val skyColors = remember(plan.mood) {
+        when (plan.mood) {
+            SongMood.ROMANTIC -> listOf(Color(0xFF4C1D95), Color(0xFF9D174D), Color(0xFF1F1235))
+            SongMood.HEARTBREAK -> listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF0F172A))
+            SongMood.HYPE -> listOf(Color(0xFF581C87), Color(0xFF7C3AED), Color(0xFF18102A))
+            SongMood.NIGHT_CHILL -> listOf(Color(0xFF1A103D), Color(0xFF4338CA), Color(0xFF0B1020))
+            SongMood.HAPPY_VIBES -> listOf(Color(0xFF6D28D9), Color(0xFFEC4899), Color(0xFF2E1065))
+        }
+    }
+
+    Column(
+        modifier = containerModifier
+            .widthIn(min = 248.dp, max = 300.dp)
+            .clip(cardShape)
+            .background(if (isLineActive) WidgetCardSurface else WidgetCardSurfaceDim)
+            .border(
+                width = if (isLineActive) 1.3.dp else 0.8.dp,
+                color = borderColor,
+                shape = cardShape,
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(104.dp),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(brush = Brush.linearGradient(colors = skyColors))
+
+                // Soft dreamy bokeh orbs
+                val orbs = listOf(
+                    Triple(0.20f, 0.34f, 34f),
+                    Triple(0.76f, 0.28f, 44f),
+                    Triple(0.55f, 0.72f, 28f),
+                    Triple(0.86f, 0.76f, 22f),
+                )
+                orbs.forEachIndexed { idx, (xf, yf, rad) ->
+                    val drift = ((index * 11 + idx * 7) % 10) / 100f
+                    val center = Offset(size.width * (xf + drift * 0.4f).coerceIn(0.1f, 0.9f), size.height * yf)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isLineActive) 0.28f else 0.14f),
+                                OutgoingPurpleBorderActive.copy(alpha = 0.08f),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = rad.dp.toPx(),
                         ),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        LyricPlainText(
-                            text = gloss,
+                        radius = rad.dp.toPx(),
+                        center = center,
+                    )
+                }
+
+                // Subtle horizon glow
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f)),
+                    ),
+                )
+            }
+
+            // Frosted LIVE PHOTO pill
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.46f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .border(1.2.dp, Color.White, CircleShape),
+                )
+                BasicText(
+                    text = "LIVE",
+                    style = TextStyle(
+                        color = Color.White,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+            }
+
+            // Corner vibe emoji badge
+            if (plan.emoji.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.36f))
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                ) {
+                    BasicText(
+                        text = plan.emoji,
+                        style = TextStyle(
+                            fontFamily = FontFamily.Default,
+                            fontStyle = FontStyle.Normal,
+                            fontSize = 15.sp,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Caption strip with lyric
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (alignRight) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                OutgoingPurpleTop.copy(alpha = if (isLineActive) 0.90f else 0.56f),
+                                OutgoingPurpleBottom.copy(alpha = if (isLineActive) 0.90f else 0.54f),
+                            ),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF282636).copy(alpha = 0.96f),
+                                Color(0xFF1D1B28).copy(alpha = 0.96f),
+                            ),
+                        )
+                    },
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            LyricContentBlock(
+                vLine = vLine,
+                timedWords = timedWords,
+                gloss = gloss,
+                emoji = plan.emoji,
+                posMs = posMs,
+                isLineActive = isLineActive,
+                isPast = isPast,
+                alignRight = alignRight,
+                latinFirst = latinFirst,
+            )
+        }
+    }
+}
+
+// ---------- 5. Mini Spinning Vinyl / Track Vibe Card Widget ----------
+
+@Composable
+private fun VinylTrackLyricWidget(
+    vLine: VLine,
+    plan: BubblePlan,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    posMs: Long,
+    playing: Boolean,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    latinFirst: Boolean,
+    borderColor: Color,
+    containerModifier: Modifier,
+    onTap: () -> Unit,
+) {
+    val alignRight = plan.alignRight
+    val cardShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (alignRight) 22.dp else 6.dp,
+        bottomEnd = if (alignRight) 6.dp else 22.dp,
+    )
+
+    val infinite = rememberInfiniteTransition(label = "vinylSpin")
+    val spinAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "spinAngle",
+    )
+
+    val cardFill = remember(isLineActive, alignRight) {
+        if (alignRight) {
+            Brush.linearGradient(
+                colors = listOf(
+                    OutgoingPurpleTop.copy(alpha = if (isLineActive) 0.92f else 0.56f),
+                    Color(0xFF5B21B6).copy(alpha = if (isLineActive) 0.92f else 0.54f),
+                ),
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF2C263E).copy(alpha = if (isLineActive) 0.94f else 0.54f),
+                    Color(0xFF191726).copy(alpha = if (isLineActive) 0.94f else 0.50f),
+                ),
+            )
+        }
+    }
+
+    val moodTag = when (plan.mood) {
+        SongMood.ROMANTIC -> "SHARED MOMENT · ROMANTIC"
+        SongMood.HEARTBREAK -> "LATE NIGHT · FEELS"
+        SongMood.HYPE -> "ENERGY PEAK · ON REPEAT"
+        SongMood.NIGHT_CHILL -> "MIDNIGHT VIBE · NOW"
+        SongMood.HAPPY_VIBES -> "GOOD VIBES · PLAYING"
+    }
+
+    Row(
+        modifier = containerModifier
+            .widthIn(min = 250.dp, max = 312.dp)
+            .clip(cardShape)
+            .background(cardFill)
+            .border(
+                width = if (isLineActive) 1.25.dp else 0.8.dp,
+                color = borderColor,
+                shape = cardShape,
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTap,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Spinning Mini Vinyl Disc
+        Canvas(modifier = Modifier.size(44.dp)) {
+            val angle = if (isLineActive && playing) spinAngle else 0f
+            rotate(degrees = angle) {
+                val r = size.minDimension / 2f
+                drawCircle(color = Color(0xFF111118), radius = r)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.14f),
+                    radius = r * 0.82f,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.10f),
+                    radius = r * 0.62f,
+                    style = Stroke(width = 0.9.dp.toPx()),
+                )
+                // Glossy light streak across vinyl
+                drawLine(
+                    color = Color.White.copy(alpha = 0.30f),
+                    start = Offset(center.x - r * 0.65f, center.y - r * 0.45f),
+                    end = Offset(center.x + r * 0.65f, center.y + r * 0.45f),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // Purple center label
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFD8B4FE), OutgoingPurpleBottom),
+                    ),
+                    radius = r * 0.36f,
+                )
+                drawCircle(color = Color(0xFF0E0E15), radius = r * 0.11f)
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            BasicText(
+                text = moodTag,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = OutgoingPurpleBorderActive.copy(alpha = 0.88f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.9.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            LyricContentBlock(
+                vLine = vLine,
+                timedWords = timedWords,
+                gloss = gloss,
+                emoji = plan.emoji,
+                posMs = posMs,
+                isLineActive = isLineActive,
+                isPast = isPast,
+                alignRight = false,
+                latinFirst = latinFirst,
+            )
+        }
+    }
+}
+
+// ---------- Shared Lyric Text + Word-by-Word + Emoji Renderer ----------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LyricContentBlock(
+    vLine: VLine,
+    timedWords: List<TimedWord>,
+    gloss: String?,
+    emoji: String,
+    posMs: Long,
+    isLineActive: Boolean,
+    isPast: Boolean,
+    alignRight: Boolean,
+    latinFirst: Boolean,
+) {
+    val bgVocal = vLine.background?.text?.takeIf { it.isNotBlank() }
+
+    Column(
+        horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
+    ) {
+        if (latinFirst && gloss != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(
+                    space = 6.dp,
+                    alignment = if (alignRight) Alignment.End else Alignment.Start,
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                LyricPlainText(
+                    text = gloss,
+                    isLineActive = isLineActive,
+                    isBackground = false,
+                )
+                if (emoji.isNotEmpty()) {
+                    AnimatedVibeEmoji(
+                        emoji = emoji,
+                        isLineActive = isLineActive,
+                        isBackground = false,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            SecondaryGlossText(text = vLine.text, isLineActive = isLineActive)
+        } else {
+            if (timedWords.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(
+                        space = 6.5.dp,
+                        alignment = if (alignRight) Alignment.End else Alignment.Start,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    timedWords.forEach { word ->
+                        val isWordActive = isLineActive && posMs in word.startMs..word.endMs
+                        val isWordSung = isPast || (isLineActive && posMs > word.endMs)
+
+                        AnimatedLyricWord(
+                            text = word.text,
+                            isLineActive = isLineActive,
+                            isWordActive = isWordActive,
+                            isWordSung = isWordSung,
+                            isBackground = false,
+                        )
+                    }
+
+                    if (emoji.isNotEmpty()) {
+                        AnimatedVibeEmoji(
+                            emoji = emoji,
                             isLineActive = isLineActive,
                             isBackground = false,
-                            typography = typography,
-                        )
-                        if (emoji.isNotEmpty()) {
-                            AnimatedVibeEmoji(
-                                emoji = emoji,
-                                isLineActive = isLineActive,
-                                isBackground = false,
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SecondaryGlossText(
-                        text = vLine.text,
-                        isLineActive = isLineActive,
-                        typography = typography,
-                    )
-                } else {
-                    if (timedWords.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(
-                                space = 7.dp,
-                                alignment = if (alignRight) Alignment.End else Alignment.Start,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            timedWords.forEach { word ->
-                                val isWordActive = isLineActive && posMs in word.startMs..word.endMs
-                                val isWordSung = isPast || (isLineActive && posMs > word.endMs)
-
-                                AnimatedLyricWord(
-                                    text = word.text,
-                                    isLineActive = isLineActive,
-                                    isWordActive = isWordActive,
-                                    isWordSung = isWordSung,
-                                    isBackground = false,
-                                    typography = typography,
-                                )
-                            }
-
-                            if (emoji.isNotEmpty()) {
-                                AnimatedVibeEmoji(
-                                    emoji = emoji,
-                                    isLineActive = isLineActive,
-                                    isBackground = false,
-                                )
-                            }
-                        }
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(
-                                space = 6.dp,
-                                alignment = if (alignRight) Alignment.End else Alignment.Start,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            LyricPlainText(
-                                text = vLine.text,
-                                isLineActive = isLineActive,
-                                isBackground = false,
-                                typography = typography,
-                            )
-                            if (emoji.isNotEmpty()) {
-                                AnimatedVibeEmoji(
-                                    emoji = emoji,
-                                    isLineActive = isLineActive,
-                                    isBackground = false,
-                                )
-                            }
-                        }
-                    }
-
-                    if (bgVocal != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        LyricPlainText(
-                            text = bgVocal,
-                            isLineActive = isLineActive,
-                            isBackground = true,
-                            typography = typography,
-                        )
-                    }
-
-                    if (gloss != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        SecondaryGlossText(
-                            text = gloss,
-                            isLineActive = isLineActive,
-                            typography = typography,
                         )
                     }
                 }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(
+                        space = 6.dp,
+                        alignment = if (alignRight) Alignment.End else Alignment.Start,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    LyricPlainText(
+                        text = vLine.text,
+                        isLineActive = isLineActive,
+                        isBackground = false,
+                    )
+                    if (emoji.isNotEmpty()) {
+                        AnimatedVibeEmoji(
+                            emoji = emoji,
+                            isLineActive = isLineActive,
+                            isBackground = false,
+                        )
+                    }
+                }
+            }
+
+            if (bgVocal != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                LyricPlainText(
+                    text = bgVocal,
+                    isLineActive = isLineActive,
+                    isBackground = true,
+                )
+            }
+
+            if (gloss != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                SecondaryGlossText(text = gloss, isLineActive = isLineActive)
             }
         }
     }
@@ -1212,7 +2342,7 @@ private fun AnimatedVibeEmoji(
     )
 }
 
-// ---------- Calligraphy Word & Text Composables ----------
+// ---------- Handwritten Italic Word & Text Composables ----------
 
 @Composable
 private fun AnimatedLyricWord(
@@ -1221,7 +2351,6 @@ private fun AnimatedLyricWord(
     isWordActive: Boolean,
     isWordSung: Boolean,
     isBackground: Boolean,
-    typography: LyricTypography,
 ) {
     val wordScale by animateFloatAsState(
         targetValue = if (isWordActive) 1.11f else 1f,
@@ -1246,7 +2375,7 @@ private fun AnimatedLyricWord(
             isWordActive -> Color.White
             isWordSung && isLineActive -> Color.White.copy(alpha = 0.94f)
             isLineActive -> Color.White.copy(alpha = 0.42f)
-            else -> Color.White.copy(alpha = 0.80f)
+            else -> Color.White.copy(alpha = 0.82f)
         },
         animationSpec = tween(140),
         label = "wordColor",
@@ -1268,8 +2397,6 @@ private fun AnimatedLyricWord(
         null
     }
 
-    val baseSize = if (isBackground) LYRIC_FONT_SIZE_SP - 6f else LYRIC_FONT_SIZE_SP
-
     BasicText(
         text = text,
         modifier = Modifier.graphicsLayer {
@@ -1279,11 +2406,11 @@ private fun AnimatedLyricWord(
         },
         style = TextStyle(
             color = textColor,
-            fontFamily = typography.fontFamily,
-            fontStyle = typography.fontStyle,
-            fontSize = baseSize.sp,
-            lineHeight = (baseSize + 8f).sp,
-            letterSpacing = 0.3.sp,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = if (isBackground) 18.sp else 24.sp,
+            lineHeight = if (isBackground) 24.sp else 30.sp,
+            letterSpacing = 0.4.sp,
             fontWeight = if (isWordActive || isLineActive) FontWeight.Bold else FontWeight.Medium,
             shadow = glowShadow,
         ),
@@ -1295,10 +2422,7 @@ private fun LyricPlainText(
     text: String,
     isLineActive: Boolean,
     isBackground: Boolean,
-    typography: LyricTypography,
 ) {
-    val baseSize = if (isBackground) LYRIC_FONT_SIZE_SP - 6f else LYRIC_FONT_SIZE_SP
-
     BasicText(
         text = text,
         style = TextStyle(
@@ -1306,13 +2430,13 @@ private fun LyricPlainText(
                 isBackground && isLineActive -> Color.White.copy(alpha = 0.78f)
                 isBackground -> Color.White.copy(alpha = 0.50f)
                 isLineActive -> Color.White
-                else -> Color.White.copy(alpha = 0.80f)
+                else -> Color.White.copy(alpha = 0.82f)
             },
-            fontFamily = typography.fontFamily,
-            fontStyle = typography.fontStyle,
-            fontSize = baseSize.sp,
-            lineHeight = (baseSize + 8f).sp,
-            letterSpacing = 0.3.sp,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = if (isBackground) 18.sp else 24.sp,
+            lineHeight = if (isBackground) 24.sp else 30.sp,
+            letterSpacing = 0.4.sp,
             fontWeight = if (isLineActive && !isBackground) FontWeight.Bold else FontWeight.Medium,
             shadow = if (isLineActive && !isBackground) {
                 Shadow(
@@ -1331,17 +2455,16 @@ private fun LyricPlainText(
 private fun SecondaryGlossText(
     text: String,
     isLineActive: Boolean,
-    typography: LyricTypography,
 ) {
     BasicText(
         text = text,
         style = TextStyle(
             color = if (isLineActive) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.48f),
-            fontFamily = typography.fontFamily,
-            fontStyle = typography.fontStyle,
-            fontSize = (LYRIC_FONT_SIZE_SP - 9f).coerceAtLeast(15f).sp,
-            lineHeight = (LYRIC_FONT_SIZE_SP - 3f).coerceAtLeast(21f).sp,
-            letterSpacing = 0.25.sp,
+            fontFamily = HandwrittenFontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.3.sp,
             fontWeight = FontWeight.Normal,
         ),
     )
