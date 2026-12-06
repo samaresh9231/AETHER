@@ -76,11 +76,14 @@ private const val ENABLE_VIBE_EMOJIS = true
 // Handwritten italic font family
 private val HandwrittenFontFamily = FontFamily.Cursive
 
-// iMessage palette
-private val IMessageBlueTop = Color(0xFF28A1FF)
-private val IMessageBlueBottom = Color(0xFF007AFF)
-private val IMessageBlueDimTop = Color(0xFF1A5E9E)
-private val IMessageBlueDimBottom = Color(0xFF0E3C6E)
+// Chat bubble palette (Purple outgoing + Dark Glass incoming)
+private val OutgoingPurpleTop = Color(0xFFA855F7)
+private val OutgoingPurpleBottom = Color(0xFF7C3AED)
+private val OutgoingPurpleDimTop = Color(0xFF6B3AA0)
+private val OutgoingPurpleDimBottom = Color(0xFF43216E)
+private val OutgoingPurpleBorderActive = Color(0xFFD8B4FE)
+private val OutgoingPurpleBorderDim = Color(0xFFC084FC)
+private val OutgoingPurpleGlow = Color(0xFFA855F7)
 private val IncomingGlassTop = Color(0xFF34343A)
 private val IncomingGlassBottom = Color(0xFF1F1F24)
 
@@ -253,7 +256,6 @@ private data class LyricEmojiCategory(
 )
 
 private val EMOJI_CATEGORIES = listOf(
-    // 1. Deep Love & Romance
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -269,7 +271,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("love", "heart", "kiss", "darl", "roman", "pyar", "pyaa", "ishq", "mohabb", "chahat", "dhadk", "प्यार", "इश्", "मोहब्ब", "धड़क"),
         emojis = listOf("❤️", "💖", "💗", "💓", "💞", "💕", "💘", "💝", "❤️‍🔥", "🫶", "😍", "🥰", "😘", "🫂", "💌", "💍", "🤍", "🩷", "💏", "💑"),
     ),
-    // 2. Heartbreak, Pain & Crying
     LyricEmojiCategory(
         mood = SongMood.HEARTBREAK,
         exactWords = setOf(
@@ -287,7 +288,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("cry", "tear", "brok", "hurt", "pain", "lone", "miss", "sad", "shatt", "dard", "aans", "tanha", "toot", "bewaf", "zakhm", "दर्द", "आंसू", "आँसू", "तन्हा", "टूट", "जुदा", "बेवफ", "उदास"),
         emojis = listOf("💔", "❤️‍🩹", "😢", "😭", "🥹", "😔", "😞", "😟", "😥", "😰", "🥀", "🖤", "🩹", "😿", "😣", "😖", "😫", "😩"),
     ),
-    // 3. Rain, Water, Ocean & Storms
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -301,7 +301,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("rain", "water", "ocean", "wave", "storm", "thund", "barish", "baarish", "barsa", "boond", "samund", "toofan", "बारिश", "बरसात", "समंद", "तूफ"),
         emojis = listOf("🌧️", "💧", "💦", "🌊", "☔", "☂️", "⛈️", "🌩️", "🫧", "🐚", "🏝️", "⚓", "🌫️", "🐬"),
     ),
-    // 4. Fire, Heat, Burn & Explosion
     LyricEmojiCategory(
         mood = SongMood.HYPE,
         exactWords = setOf(
@@ -314,7 +313,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("fire", "burn", "flam", "smok", "spark", "blaz", "explod", "aag", "shola", "dhua", "आग", "जल", "शोल", "धुआ"),
         emojis = listOf("🔥", "❤️‍🔥", "💥", "☄️", "🌋", "🧨", "🥵", "🌶️", "⚡", "🎇", "🎆"),
     ),
-    // 5. Moon, Night, Midnight & Shadows
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -327,7 +325,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("moon", "night", "dark", "shado", "raat", "chaand", "chand", "andher", "shaam", "रात", "चांद", "चाँद", "अंधेर", "शाम"),
         emojis = listOf("🌙", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘", "🌚", "🌝", "🌌", "🌃", "🌆", "🌉", "🕯️", "🌑", "🦉"),
     ),
-    // 6. Stars, Sky, Sun, Glow & Light
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
         exactWords = setOf(
@@ -341,7 +338,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("star", "galax", "shin", "glow", "bright", "sun", "sparkl", "sitar", "aasma", "roshn", "chamak", "suraj", "सितार", "आसमान", "रोशन", "सूरज"),
         emojis = listOf("✨", "⭐", "🌟", "💫", "🌠", "☀️", "🌤️", "🌅", "🌄", "🌇", "🌈", "🔆", "💡", "🪩"),
     ),
-    // 7. Eyes, Gaze & Looking
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -354,7 +350,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("eye", "star", "look", "watch", "aankh", "ankh", "nain", "nazar", "dekh", "kajal", "आँख", "आंख", "नैन", "नजर", "नज़र", "देख", "काजल"),
         emojis = listOf("👀", "👁️", "🥹", "😍", "🫣", "😉", "😌", "🥺", "🤩", "😏", "✨"),
     ),
-    // 8. Smile, Laugh & Pure Joy
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
         exactWords = setOf(
@@ -366,7 +361,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("smil", "laugh", "happ", "joy", "musk", "hasi", "hansi", "khush", "मुस्क", "हंसी", "हँसी", "खुश", "ख़ुश"),
         emojis = listOf("😊", "😁", "😄", "😃", "😀", "😆", "😂", "🤣", "😇", "🥳", "🤩", "😋", "🤗", "🙌", "👏"),
     ),
-    // 9. Flowers, Butterflies & Nature
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -380,7 +374,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("rose", "flow", "bloom", "butterfl", "gard", "mount", "phool", "gulab", "bahar", "titli", "khushb", "फूल", "गुलाब", "तितल", "बहार", "खुशबू"),
         emojis = listOf("🌹", "🌷", "🌸", "🌺", "🌻", "🌼", "💐", "🪷", "🪻", "🦋", "🍃", "🌿", "🍀", "🌱", "🌳", "🌴", "🍁", "🍂"),
     ),
-    // 10. Music, Rhythm, Dance & Party
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
         exactWords = setOf(
@@ -395,7 +388,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("music", "song", "danc", "part", "sing", "melod", "guit", "pian", "gaana", "sangeet", "naach", "awaaz", "mehfil", "गाना", "संगीत", "नाच", "आवा"),
         emojis = listOf("🎵", "🎶", "🎧", "🎤", "🎸", "🎹", "🥁", "🎷", "🎺", "🎻", "🪩", "🎉", "🎊", "💃", "🕺", "🔊", "📻", "🎙️"),
     ),
-    // 11. Cars, Bikes, Speed, Road & Travel
     LyricEmojiCategory(
         mood = SongMood.HYPE,
         exactWords = setOf(
@@ -409,7 +401,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("driv", "rid", "road", "highw", "speed", "stree", "race", "journ", "gaad", "gadd", "raast", "safar", "manzil", "musaf", "गाड़ी", "रास्त", "सफर", "मंजिल", "मुसाफ"),
         emojis = listOf("🏎️", "🚗", "🚙", "🏍️", "🛵", "🛣️", "🚦", "🌆", "🏙️", "✈️", "🛫", "🚂", "🚢", "🗺️", "🧭", "💨", "🌍"),
     ),
-    // 12. King, Queen, Flex, Money & Luxury
     LyricEmojiCategory(
         mood = SongMood.HYPE,
         exactWords = setOf(
@@ -424,7 +415,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("king", "queen", "crown", "money", "gold", "diam", "boss", "champ", "legen", "royal", "badsh", "paisa", "daulat", "sultan", "बादश", "पैस", "दौलत", "सुल्तान"),
         emojis = listOf("👑", "💎", "💍", "💸", "💰", "💵", "💳", "🏆", "🥇", "🎖️", "🕶️", "😎", "🦁", "🦅", "💯", "🔝", "🥂"),
     ),
-    // 13. Devil, Toxic, Wild, Crazy, Dark Attitude
     LyricEmojiCategory(
         mood = SongMood.HYPE,
         exactWords = setOf(
@@ -438,7 +428,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("devil", "demon", "toxic", "pois", "dang", "kill", "craz", "savag", "monst", "vill", "pagal", "deewan", "junoon", "nasha", "shait", "पागल", "दीवान", "जुनून", "शैतान", "खतर"),
         emojis = listOf("😈", "👿", "💀", "☠️", "👻", "🤡", "🃏", "🌪️", "🐍", "🦂", "🕷️", "🖤", "🩸", "⛓️", "💣", "😤", "😡", "🤯", "🤪"),
     ),
-    // 14. Dreams, Clouds, Flying & Magic
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -452,7 +441,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("dream", "sleep", "cloud", "float", "wing", "free", "magic", "khwa", "sapn", "neend", "baad", "udaa", "aaza", "jaad", "ख्वाब", "ख़्वाब", "सपन", "बादल", "उड़", "आजाद", "आज़ाद", "जादू"),
         emojis = listOf("💭", "💤", "😴", "☁️", "⛅", "🕊️", "🦅", "🪽", "🎈", "🪁", "🪄", "🔮", "🦄", "🧚", "🌬️"),
     ),
-    // 15. Cold, Ice, Snow & Winter
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -464,7 +452,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("cold", "freez", "froz", "snow", "wint", "chill", "frost", "thand", "barf", "sard", "ठंड", "बर्फ", "सर्द"),
         emojis = listOf("❄️", "🧊", "🥶", "☃️", "⛄", "🌨️", "🌬️", "🏔️", "🫧", "🩵", "🤍"),
     ),
-    // 16. Time, Waiting, Clock & Memories
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -478,7 +465,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("time", "clock", "wait", "momen", "memor", "remem", "waqt", "lamh", "intez", "yaad", "kahan", "zindag", "वक़्त", "वक्त", "लम्ह", "इंतज", "याद", "कहान", "ज़िंदग", "जिंदग"),
         emojis = listOf("⏳", "⌛", "⏰", "🕰️", "⏱️", "♾️", "📸", "🎞️", "📖", "📝", "🔄"),
     ),
-    // 17. Phone, Call, Text, Words & Secrets
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -492,7 +478,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("call", "phon", "text", "messag", "talk", "whisp", "secr", "baat", "puka", "khamo", "alfaa", "बात", "पुकार", "खामोश", "अल्फ़"),
         emojis = listOf("💬", "📱", "📞", "☎️", "💌", "📩", "🗣️", "🤫", "🤐", "👂", "🔔"),
     ),
-    // 18. Angel, God, Prayer, Soul & Destiny
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -505,7 +490,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("angel", "pray", "bless", "destin", "miracl", "khuda", "rabba", "kismat", "qismat", "naseeb", "ibada", "mannat", "sajda", "खुदा", "ख़ुदा", "किस्म", "नसीब", "इबाद", "मन्नत"),
         emojis = listOf("🪽", "🙏", "👼", "😇", "✨", "🕊️", "🕯️", "🧿", "🪬", "🤍", "🌟"),
     ),
-    // 19. Drinks, Coffee, Wine & Late-Night Hangout
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -517,7 +501,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("wine", "drink", "drunk", "bottl", "champag", "whisk", "coff", "sharab", "sharaab", "madhos", "शराब", "मदहोश"),
         emojis = listOf("🍷", "🥂", "🍸", "🍹", "🥃", "🍺", "🍾", "☕", "🍵", "🧋", "💨"),
     ),
-    // 20. Hands, Touch, Promise & Holding On
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -530,7 +513,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("hand", "touch", "hold", "promis", "togeth", "haath", "waada", "kasam", "bharos", "karee", "हाथ", "वादा", "कसम", "भरोस", "करीब"),
         emojis = listOf("🤝", "🤞", "🫶", "🫂", "🙌", "👏", "🤙", "✌️", "🤟", "🤌", "🤍"),
     ),
-    // 21. War, Fight, Hustle, Grind & Strength
     LyricEmojiCategory(
         mood = SongMood.HYPE,
         exactWords = setOf(
@@ -544,7 +526,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("fight", "battl", "warri", "stron", "hustl", "grind", "victo", "fearl", "himmat", "hausl", "mehnat", "bandook", "लड़ाई", "हिम्मत", "हौसल", "मेहनत"),
         emojis = listOf("⚔️", "🛡️", "🥊", "🏹", "🎯", "💪", "🦾", "🦁", "🐺", "🦅", "🚀", "🏁", "🏆", "🔥", "⚡"),
     ),
-    // 22. Shy, Flirt, Cute & Playful
     LyricEmojiCategory(
         mood = SongMood.ROMANTIC,
         exactWords = setOf(
@@ -558,7 +539,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("blush", "cute", "prett", "beaut", "gorge", "sweet", "flirt", "sharm", "khubsu", "khoobsu", "nakhra", "nakhr", "खूबसूर", "सुंदर", "नखर"),
         emojis = listOf("🫣", "🤭", "😳", "🥺", "🫠", "😏", "😉", "😜", "🥰", "💓", "🎀", "🧸", "🍓", "🍒", "🍯", "🌸"),
     ),
-    // 23. Confused, Overthinking, Dizzy & Mind-blown
     LyricEmojiCategory(
         mood = SongMood.NIGHT_CHILL,
         exactWords = setOf(
@@ -572,7 +552,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("think", "though", "confus", "dizz", "spinn", "quest", "dimaa", "uljh", "sawa", "khayaa", "दिमाग", "उलझ", "सवाल", "खयाल", "ख़याल"),
         emojis = listOf("😵‍💫", "🤯", "🤔", "😶‍🌫️", "🫥", "🫤", "😕", "🙃", "🌀", "💭", "❓"),
     ),
-    // 24. Home, Friends, Family & Squad
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
         exactWords = setOf(
@@ -585,7 +564,6 @@ private val EMOJI_CATEGORIES = listOf(
         stems = listOf("home", "hous", "frien", "famil", "squad", "dost", "yaar", "pariv", "duniy", "दोस्त", "यारी", "परिवार", "दुनिया"),
         emojis = listOf("🏠", "🏡", "🫂", "👯", "🫶", "🤝", "🤜", "🤛", "🌍", "❤️", "🎉"),
     ),
-    // 25. Colors, Paint, Aesthetic & Vibes
     LyricEmojiCategory(
         mood = SongMood.HAPPY_VIBES,
         exactWords = setOf(
@@ -608,7 +586,6 @@ private val MOOD_FALLBACK_POOLS: Map<SongMood, List<String>> = mapOf(
     SongMood.HAPPY_VIBES to listOf("🎵", "🎶", "🎧", "✨", "😊", "🥳", "🎉", "🌸", "🌺", "☀️", "🌈", "🦋", "💫", "🪩", "🫶"),
 )
 
-// Keeps English, Hinglish, Devanagari letters + matras, and digits intact
 private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}]")
 private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -697,7 +674,6 @@ private fun buildSongLineEmojis(vLines: List<VLine>, glosses: List<String?>): Li
             val seed = ((joined.hashCode() + index * 31) and 0x7FFFFFFF)
             var picked = candidates[seed % candidates.size]
 
-            // Avoid repeating any of the last 4 emojis when possible
             if (picked in recent && candidates.size > 1) {
                 for (offset in 1 until candidates.size) {
                     val alt = candidates[(seed + offset) % candidates.size]
@@ -752,8 +728,8 @@ private fun TypingIndicatorRow(alignRight: Boolean) {
         if (alignRight) {
             Brush.linearGradient(
                 colors = listOf(
-                    IMessageBlueTop.copy(alpha = 0.72f),
-                    IMessageBlueBottom.copy(alpha = 0.65f),
+                    OutgoingPurpleTop.copy(alpha = 0.72f),
+                    OutgoingPurpleBottom.copy(alpha = 0.65f),
                 ),
             )
         } else {
@@ -803,7 +779,7 @@ private fun TypingIndicatorRow(alignRight: Boolean) {
     }
 }
 
-// ---------- iMessage Chat Bubble Row ----------
+// ---------- Chat Bubble Row ----------
 
 private data class TimedWord(
     val text: String,
@@ -916,9 +892,9 @@ private fun ChatBubbleLyricRow(
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            isLineActive && alignRight -> Color(0xFF9CD4FF).copy(alpha = 0.65f)
+            isLineActive && alignRight -> OutgoingPurpleBorderActive.copy(alpha = 0.68f)
             isLineActive -> Color.White.copy(alpha = 0.42f)
-            alignRight -> Color(0xFF56B2FF).copy(alpha = 0.22f)
+            alignRight -> OutgoingPurpleBorderDim.copy(alpha = 0.24f)
             else -> Color.White.copy(alpha = 0.12f)
         },
         animationSpec = tween(260),
@@ -947,14 +923,14 @@ private fun ChatBubbleLyricRow(
         when {
             alignRight && isLineActive -> Brush.verticalGradient(
                 colors = listOf(
-                    IMessageBlueTop.copy(alpha = 0.94f),
-                    IMessageBlueBottom.copy(alpha = 0.88f),
+                    OutgoingPurpleTop.copy(alpha = 0.94f),
+                    OutgoingPurpleBottom.copy(alpha = 0.88f),
                 ),
             )
             alignRight -> Brush.verticalGradient(
                 colors = listOf(
-                    IMessageBlueDimTop.copy(alpha = 0.68f),
-                    IMessageBlueDimBottom.copy(alpha = 0.56f),
+                    OutgoingPurpleDimTop.copy(alpha = 0.68f),
+                    OutgoingPurpleDimBottom.copy(alpha = 0.56f),
                 ),
             )
             isLineActive -> Brush.verticalGradient(
@@ -972,7 +948,7 @@ private fun ChatBubbleLyricRow(
         }
     }
 
-    val glowColor = if (alignRight) Color(0xFF28A1FF) else Color.White
+    val glowColor = if (alignRight) OutgoingPurpleGlow else Color.White
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -999,7 +975,7 @@ private fun ChatBubbleLyricRow(
                         drawRoundRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    glowColor.copy(alpha = if (alignRight) 0.34f else 0.20f),
+                                    glowColor.copy(alpha = if (alignRight) 0.36f else 0.20f),
                                     Color.Transparent,
                                 ),
                                 center = center,
