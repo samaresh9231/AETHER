@@ -36,7 +36,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -171,7 +171,6 @@ fun Verse(
         isRightForIndex(activeIndex)
     }
 
-    // Show typing indicator on the incoming/next side during intro or gaps before next lyric
     val showIntroTyping = ENABLE_TYPING_INDICATOR && playing && activeIndex < 0
     val nextIndex = activeIndex + 1
     val showNextTyping = remember(activeIndex, posMs, playing, vLines) {
@@ -181,7 +180,7 @@ fun Verse(
             val nextLine = vLines.getOrNull(nextIndex) ?: return@remember false
             val currentLine = vLines[activeIndex]
             val currentEnd = currentLine.sungUntilMs
-                .takeIf { it > currentLine.timeMs }
+                ?.takeIf { it > currentLine.timeMs }
                 ?: (nextLine.timeMs - 900L).coerceAtLeast(currentLine.timeMs + 1200L)
             val timeUntilNext = nextLine.timeMs - posMs
             posMs >= currentEnd || timeUntilNext in 1L..1600L
@@ -301,7 +300,7 @@ private val LINE_EMOJI_RULES = listOf(
     EmojiRule(
         keywords = listOf(
             "love", "heart", "baby", "darling", "honey", "sweet", "forever", "yours", "mine",
-            "soul", "crush", "adore", "hold", "hug", "kiss", "lips", "touch", "close", "hug",
+            "soul", "crush", "adore", "hold", "hug", "kiss", "lips", "touch", "close",
             "pyar", "pyaar", "ishq", "dil", "jaan", "jaanu", "mohabbat", "sanam", "mehboob",
             "tera", "tere", "teri", "mera", "mere", "meri", "tum", "tumse", "tumhe", "saath",
             "gale", "chahat", "dhadkan", "haseen", "sohni", "sohniye", "heeriye", "mahi", "yaara",
@@ -739,12 +738,13 @@ private fun ChatBubbleLyricRow(
     val slideY = remember { Animatable(0f) }
     val dripProgress = remember { Animatable(0f) }
     val dripPath = remember { Path() }
+    val bgVocal = vLine.background?.text?.takeIf { it.isNotBlank() }
 
     val timedWords = remember(vLine, nextStartMs) {
         if (vLine.words.isNotEmpty()) {
             vLine.words.mapIndexed { wIdx, w ->
                 val fallbackEnd = vLine.words.getOrNull(wIdx + 1)?.startMs
-                    ?: vLine.sungUntilMs.takeIf { it > w.startMs }
+                    ?: vLine.sungUntilMs?.takeIf { it > w.startMs }
                     ?: (w.startMs + 520L)
                 val endMs = if (w.endMs > w.startMs) w.endMs else fallbackEnd
                 TimedWord(text = w.text, startMs = w.startMs, endMs = endMs)
@@ -754,7 +754,7 @@ private fun ChatBubbleLyricRow(
             if (split.isEmpty()) {
                 emptyList()
             } else {
-                val estEnd = vLine.sungUntilMs.takeIf { it > vLine.timeMs + 300L }
+                val estEnd = vLine.sungUntilMs?.takeIf { it > vLine.timeMs + 300L }
                     ?: nextStartMs?.let { (it - 220L).coerceAtLeast(vLine.timeMs + 700L) }
                     ?: (vLine.timeMs + 2800L)
                 val totalDur = (estEnd - vLine.timeMs).coerceIn(650L, 6500L)
@@ -967,7 +967,7 @@ private fun ChatBubbleLyricRow(
                     LyricPlainText(
                         text = if (emoji.isNotEmpty()) "$gloss $emoji" else gloss,
                         isLineActive = isLineActive,
-                        isBackground = vLine.background,
+                        isBackground = false,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     SecondaryGlossText(text = vLine.text, isLineActive = isLineActive)
@@ -989,7 +989,7 @@ private fun ChatBubbleLyricRow(
                                     isLineActive = isLineActive,
                                     isWordActive = isWordActive,
                                     isWordSung = isWordSung,
-                                    isBackground = vLine.background,
+                                    isBackground = false,
                                 )
                             }
 
@@ -997,7 +997,7 @@ private fun ChatBubbleLyricRow(
                                 AnimatedVibeEmoji(
                                     emoji = emoji,
                                     isLineActive = isLineActive,
-                                    isBackground = vLine.background,
+                                    isBackground = false,
                                 )
                             }
                         }
@@ -1005,7 +1005,16 @@ private fun ChatBubbleLyricRow(
                         LyricPlainText(
                             text = if (emoji.isNotEmpty()) "${vLine.text} $emoji" else vLine.text,
                             isLineActive = isLineActive,
-                            isBackground = vLine.background,
+                            isBackground = false,
+                        )
+                    }
+
+                    if (bgVocal != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LyricPlainText(
+                            text = bgVocal,
+                            isLineActive = isLineActive,
+                            isBackground = true,
                         )
                     }
 
@@ -1056,7 +1065,7 @@ private fun AnimatedVibeEmoji(
         }
     }
 
-    Text(
+    BasicText(
         text = emoji,
         modifier = Modifier.graphicsLayer {
             scaleX = emojiScale.value
@@ -1324,7 +1333,7 @@ private fun AnimatedLyricWord(
         null
     }
 
-    Text(
+    BasicText(
         text = text,
         modifier = Modifier.graphicsLayer {
             scaleX = wordScale
@@ -1333,8 +1342,8 @@ private fun AnimatedLyricWord(
         },
         style = TextStyle(
             color = textColor,
-            fontSize = if (isBackground) 16.sp else 20.sp,
-            lineHeight = if (isBackground) 22.sp else 26.sp,
+            fontSize = if (isBackground) 15.sp else 20.sp,
+            lineHeight = if (isBackground) 21.sp else 26.sp,
             fontWeight = if (isWordActive || isLineActive) FontWeight.Bold else FontWeight.SemiBold,
             shadow = glowShadow,
         ),
@@ -1347,14 +1356,19 @@ private fun LyricPlainText(
     isLineActive: Boolean,
     isBackground: Boolean,
 ) {
-    Text(
+    BasicText(
         text = text,
         style = TextStyle(
-            color = if (isLineActive) Color.White else Color.White.copy(alpha = 0.80f),
-            fontSize = if (isBackground) 16.sp else 20.sp,
-            lineHeight = if (isBackground) 22.sp else 26.sp,
-            fontWeight = if (isLineActive) FontWeight.Bold else FontWeight.SemiBold,
-            shadow = if (isLineActive) {
+            color = when {
+                isBackground && isLineActive -> Color.White.copy(alpha = 0.78f)
+                isBackground -> Color.White.copy(alpha = 0.50f)
+                isLineActive -> Color.White
+                else -> Color.White.copy(alpha = 0.80f)
+            },
+            fontSize = if (isBackground) 15.sp else 20.sp,
+            lineHeight = if (isBackground) 21.sp else 26.sp,
+            fontWeight = if (isLineActive && !isBackground) FontWeight.Bold else FontWeight.SemiBold,
+            shadow = if (isLineActive && !isBackground) {
                 Shadow(
                     color = Color.White.copy(alpha = 0.65f),
                     offset = Offset.Zero,
@@ -1372,7 +1386,7 @@ private fun SecondaryGlossText(
     text: String,
     isLineActive: Boolean,
 ) {
-    Text(
+    BasicText(
         text = text,
         style = TextStyle(
             color = if (isLineActive) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.48f),
