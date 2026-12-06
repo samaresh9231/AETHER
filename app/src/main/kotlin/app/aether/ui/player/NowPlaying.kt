@@ -9,7 +9,10 @@ import androidx.compose.runtime.DisposableEffect
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import app.aether.core.designsystem.component.Pull
+import android.graphics.Bitmap
+import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -49,7 +52,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import app.aether.core.designsystem.art.SoftArt
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.drawBehind
@@ -103,8 +110,12 @@ import app.aether.ui.Route
 import app.aether.ui.common.Load
 import app.aether.ui.common.LocalContainer
 import app.aether.ui.common.rememberLoad
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -132,6 +143,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -175,7 +187,6 @@ import app.aether.core.designsystem.component.rememberSheetScroll
 import app.aether.core.designsystem.theme.FluidSpring
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -234,6 +245,8 @@ fun NowPlaying(player: DragState, onClose: () -> Unit, menu: (@Composable () -> 
     val artAllowed by container.settings.artistArt.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val liked by container.library.isLiked(track.id).collectAsStateWithLifecycle(false)
+    // Dynamic 3-tone smoke palette extracted directly from the playing track's cover artwork.
+    val smokePalette = rememberCoverSmokePalette(track)
     // A video plays without lyrics: its sound runs to its own clock (an intro, a scene, a longer cut),
     // so words timed to the song drift from it, and a video's title finds other songs' words. Nothing
     // is asked for one; the key says so, and the words close if one comes on.
@@ -352,6 +365,16 @@ fun NowPlaying(player: DragState, onClose: () -> Unit, menu: (@Composable () -> 
                         )
                     }
                 }
+                // Volumetric cover-colored smoke rising strictly from outside the dial's played edge.
+                DialSmokeBackdrop(
+                    position = dialPosition,
+                    durationMs = state.durationMs,
+                    dialRadius = stage.dialRadius,
+                    dialPivotY = stage.dialPivotY,
+                    palette = smokePalette,
+                    running = shown && state.isPlaying && !still && !lyricsUp,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = grown(Growth::ground) },
+                )
                 Column(
                     Modifier.at(stage.heading).bloom(window, player),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -464,6 +487,14 @@ fun NowPlaying(player: DragState, onClose: () -> Unit, menu: (@Composable () -> 
                }
                // Its foot (the dial, the ring and the keys either side), where it stands, the same way.
                Box(Modifier.fillMaxSize().bloom(window, player)) {
+                DialOuterSmokeRim(
+                    position = dialPosition,
+                    durationMs = state.durationMs,
+                    dialRadius = stage.dialRadius,
+                    dialPivotY = stage.dialPivotY,
+                    palette = smokePalette,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 ClockDial(
                     position = dialPosition,
                     durationMs = state.durationMs,
@@ -538,8 +569,10 @@ private class Stage(w: Dp, h: Dp, top: Dp, bottom: Dp) {
     val heading = Spot(edge + 108.dp, top + 2.dp, w - (edge + 108.dp) * 2, 52.dp)
     val grabber = Spot(w / 2 - 36.dp, top + 2.dp, 72.dp, 16.dp)
     private val radius = minOf((w - edge * 2) / 2, h * 0.2f)
+    val dialRadius: Dp get() = radius
     val dial = Spot(w / 2 - radius - 14.dp, h - bottom - radius - 20.dp, (radius + 14.dp) * 2, radius + 20.dp)
     private val pivotY = h - bottom - 6.dp
+    val dialPivotY: Dp get() = pivotY
     val key = 52.dp
     val previous = Spot(w / 2 - radius * 0.47f - key / 2, pivotY - 36.dp - key / 2, key, key)
     val next = Spot(w / 2 + radius * 0.47f - key / 2, pivotY - 36.dp - key / 2, key, key)
@@ -1477,7 +1510,7 @@ private fun QueueRow(
                     val w = 1.2.dp.toPx()
                     for (k in 0..2) {
                         val yy = size.height * k / 2f
-                        drawLine(c, Offset(0f, yy), Offset(size.width, yy), strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        drawLine(c, Offset(0f, yy), Offset(size.width, yy), strokeWidth = w, cap = StrokeCap.Round)
                     }
                 }
             }
@@ -1485,3 +1518,534 @@ private fun QueueRow(
     }
 }
 
+// ---------- Cover-Tinted Hyper-Realistic Volumetric Smoke ----------
+
+private data class CoverSmokePalette(
+    val primary: Color,
+    val secondary: Color,
+    val highlight: Color,
+)
+
+private val DefaultSmokePalette = CoverSmokePalette(
+    primary = Color(0xFFB8C4D8),
+    secondary = Color(0xFF7B8AA3),
+    highlight = Color(0xFFE6EDF7),
+)
+
+@Composable
+private fun rememberCoverSmokePalette(track: Track): CoverSmokePalette {
+    val picture = app.aether.core.designsystem.art.rememberPicture(
+        track.artwork.url(PillCoverPx),
+        PillCoverPx,
+    )
+    var target by remember { mutableStateOf(DefaultSmokePalette) }
+
+    LaunchedEffect(track.id, picture) {
+        val img = picture ?: return@LaunchedEffect
+        val extracted = withContext(Dispatchers.Default) {
+            runCatching { extractSmokePaletteFromBitmap(img.asAndroidBitmap()) }.getOrNull()
+        }
+        if (extracted != null) target = extracted
+    }
+
+    val c1 by animateColorAsState(target.primary, tween(950), label = "smokePrimary")
+    val c2 by animateColorAsState(target.secondary, tween(950), label = "smokeSecondary")
+    val c3 by animateColorAsState(target.highlight, tween(950), label = "smokeHighlight")
+    return CoverSmokePalette(c1, c2, c3)
+}
+
+private fun extractSmokePaletteFromBitmap(source: Bitmap): CoverSmokePalette {
+    val needsCopy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && source.config == Bitmap.Config.HARDWARE
+    val soft = if (needsCopy) {
+        source.copy(Bitmap.Config.ARGB_8888, false) ?: return DefaultSmokePalette
+    } else {
+        source
+    }
+
+    try {
+        val w = soft.width
+        val h = soft.height
+        if (w <= 0 || h <= 0) return DefaultSmokePalette
+
+        // 24 hue buckets (15 degrees each) to locate vibrant dominant & secondary cover tones
+        val bucketCount = 24
+        val weights = FloatArray(bucketCount)
+        val sumR = FloatArray(bucketCount)
+        val sumG = FloatArray(bucketCount)
+        val sumB = FloatArray(bucketCount)
+
+        val stepX = (w / 18).coerceAtLeast(1)
+        val stepY = (h / 18).coerceAtLeast(1)
+        var maxSat = 0f
+
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val argb = soft.getPixel(x, y)
+                val r = ((argb shr 16) and 0xFF) / 255f
+                val g = ((argb shr 8) and 0xFF) / 255f
+                val b = (argb and 0xFF) / 255f
+                val (hue, sat, value) = rgbToHsv(r, g, b)
+                if (sat > maxSat) maxSat = sat
+
+                // Ignore near-black pixels and near-white blown highlights
+                if (value > 0.12f && (sat > 0.14f || value < 0.92f)) {
+                    val bin = ((hue / 360f) * bucketCount).toInt().coerceIn(0, bucketCount - 1)
+                    val satWeight = 0.25f + sat * sat * 3.4f
+                    val valWeight = 1f - abs(value - 0.58f) * 0.7f
+                    val weight = satWeight * valWeight.coerceAtLeast(0.15f)
+                    weights[bin] += weight
+                    sumR[bin] += r * weight
+                    sumG[bin] += g * weight
+                    sumB[bin] += b * weight
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        // Monochrome / B&W album cover → silver atmospheric mist
+        if (maxSat < 0.15f) return DefaultSmokePalette
+
+        val primaryBin = weights.indices.maxByOrNull { weights[it] } ?: return DefaultSmokePalette
+        if (weights[primaryBin] <= 0.001f) return DefaultSmokePalette
+
+        val pR = sumR[primaryBin] / weights[primaryBin]
+        val pG = sumG[primaryBin] / weights[primaryBin]
+        val pB = sumB[primaryBin] / weights[primaryBin]
+        val primary = liftSmokeColor(pR, pG, pB, minVal = 0.72f, maxVal = 0.96f, satBoost = 1.22f)
+
+        // Pick a second distinct color bucket at least ~45 degrees away on the color wheel
+        var secondaryBin = -1
+        var bestSecondaryWeight = 0f
+        for (i in 0 until bucketCount) {
+            val dist = min(abs(i - primaryBin), bucketCount - abs(i - primaryBin))
+            if (dist >= 3 && weights[i] > bestSecondaryWeight) {
+                bestSecondaryWeight = weights[i]
+                secondaryBin = i
+            }
+        }
+
+        val secondary = if (secondaryBin >= 0 && bestSecondaryWeight > weights[primaryBin] * 0.14f) {
+            val sR = sumR[secondaryBin] / weights[secondaryBin]
+            val sG = sumG[secondaryBin] / weights[secondaryBin]
+            val sB = sumB[secondaryBin] / weights[secondaryBin]
+            liftSmokeColor(sR, sG, sB, minVal = 0.58f, maxVal = 0.86f, satBoost = 1.12f)
+        } else {
+            val (h0, s0, v0) = rgbToHsv(primary.red, primary.green, primary.blue)
+            hsvToColor((h0 + 28f) % 360f, (s0 * 0.88f).coerceIn(0.28f, 0.90f), (v0 * 0.82f).coerceIn(0.48f, 0.84f))
+        }
+
+        val (hP, sP, _) = rgbToHsv(primary.red, primary.green, primary.blue)
+        val highlight = hsvToColor(
+            h = hP,
+            s = (sP * 0.52f).coerceIn(0.14f, 0.58f),
+            v = 0.98f,
+        )
+
+        return CoverSmokePalette(primary = primary, secondary = secondary, highlight = highlight)
+    } finally {
+        if (needsCopy && soft !== source) soft.recycle()
+    }
+}
+
+private fun liftSmokeColor(
+    r: Float,
+    g: Float,
+    b: Float,
+    minVal: Float,
+    maxVal: Float,
+    satBoost: Float,
+): Color {
+    val (h, s, v) = rgbToHsv(r, g, b)
+    val boostedSat = (s * satBoost).coerceIn(0.26f, 0.92f)
+    val boostedVal = v.coerceIn(minVal, maxVal)
+    return hsvToColor(h, boostedSat, boostedVal)
+}
+
+private fun rgbToHsv(r: Float, g: Float, b: Float): Triple<Float, Float, Float> {
+    val maxC = max(r, max(g, b))
+    val minC = min(r, min(g, b))
+    val delta = maxC - minC
+    val h = when {
+        delta < 0.0001f -> 0f
+        maxC == r -> 60f * (((g - b) / delta) % 6f)
+        maxC == g -> 60f * (((b - r) / delta) + 2f)
+        else -> 60f * (((r - g) / delta) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    val s = if (maxC < 0.0001f) 0f else delta / maxC
+    return Triple(h, s, maxC)
+}
+
+private fun hsvToColor(h: Float, s: Float, v: Float): Color {
+    val c = v * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = v - c
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+/**
+ * AGSL GPU volumetric smoke shader: 5-octave double domain-warped fBM turbulence rising from
+ * the played outer arc of the dial and strictly masked to 0 inside the dial radius.
+ */
+private const val VOLUMETRIC_SMOKE_AGSL = """
+uniform float2 iResolution;
+uniform float iTime;
+uniform float iProgress;
+uniform float2 iPivot;
+uniform float iDialRadius;
+uniform float3 iColor1;
+uniform float3 iColor2;
+uniform float3 iColor3;
+
+float2 rot(float2 p) {
+    return float2(p.x * 0.80 - p.y * 0.60, p.x * 0.60 + p.y * 0.80);
+}
+
+float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm(float2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 5; i++) {
+        v += a * noise(p);
+        p = rot(p) * 2.03 + float2(17.1, 31.7);
+        a *= 0.5;
+    }
+    return v;
+}
+
+float fbm4(float2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * noise(p);
+        p = rot(p) * 2.02 + float2(11.3, 23.9);
+        a *= 0.5;
+    }
+    return v;
+}
+
+half4 main(float2 fragCoord) {
+    float2 d = fragCoord - iPivot;
+    float dist = length(d);
+
+    // Strict exclusion: zero smoke or glow inside the dial area or below its baseline
+    if (dist <= iDialRadius || fragCoord.y > iPivot.y) {
+        return half4(0.0);
+    }
+
+    // Angle along the half-dial: 0.0 at left edge, 0.5 at crown, 1.0 at right edge
+    float ang = atan(-d.y, -d.x);
+    float arcT = clamp(ang / 3.14159265, 0.0, 1.0);
+
+    float maxSpan = max(iPivot.y, iResolution.x * 0.90);
+    float outDist = max(dist - iDialRadius, 0.0);
+    float rNorm = outDist / max(maxSpan - iDialRadius, 1.0);
+
+    float scale = max(min(iResolution.x, iResolution.y), 1.0);
+    float2 uv = (fragCoord - float2(iPivot.x, iPivot.y - iDialRadius)) / scale;
+
+    // Buoyant upward rise + gentle radial drift outward from the dial rim
+    float2 radialDir = d / max(dist, 1.0);
+    float2 flowUv = uv * 2.30;
+    flowUv.y += iTime * 0.23;
+    flowUv -= radialDir * (iTime * 0.085);
+
+    // Double domain warping for curling wisps, billowy clouds, and natural turbulence
+    float2 q = float2(
+        fbm4(flowUv),
+        fbm4(flowUv + float2(5.2, 1.3))
+    );
+    float2 r = float2(
+        fbm4(flowUv + 2.35 * q + float2(1.7, 9.2) + float2(0.13, 0.18) * iTime),
+        fbm4(flowUv + 2.35 * q + float2(8.3, 2.8) + float2(-0.10, 0.15) * iTime)
+    );
+    float f = fbm(flowUv + 2.55 * r);
+
+    // Fine wispy tendrils layered over the soft volumetric haze
+    float wisps = fbm4(flowUv * 2.15 + 1.85 * r + float2(0.0, iTime * 0.16));
+    float density = clamp(f * 0.70 + wisps * 0.42 - 0.16, 0.0, 1.0);
+    density = pow(density, 1.22);
+
+    // Played-arc emission mask that naturally billows wider as smoke ascends
+    float angularSpread = 0.05 + rNorm * 0.36;
+    float playedMask = 1.0 - smoothstep(iProgress - 0.02, iProgress + angularSpread, arcT);
+
+    // Denser active smoke plume curling up from the current playhead tip
+    float headAngle = 3.14159265 * (1.0 - iProgress);
+    float2 headPos = iPivot + float2(cos(headAngle), -sin(headAngle)) * (iDialRadius + 4.0);
+    float2 headDelta = fragCoord - headPos;
+    float headDist = length(float2(headDelta.x * 1.10, (headDelta.y + scale * 0.24) * 0.68)) / scale;
+    float headPlume = exp(-headDist * headDist * 5.8) * smoothstep(0.0, 0.035, iProgress);
+
+    // Smooth vertical/radial dissipation toward the top of the player
+    float radialFade = exp(-rNorm * 1.32) * (1.0 - smoothstep(0.80, 1.08, rNorm));
+    float edgeFeather = smoothstep(0.0, 3.5, outDist);
+
+    // Luminous rim scattering hugging strictly outside the played edge of the dial
+    float rimScatter = exp(-outDist / max(scale * 0.06, 14.0)) * (1.0 - smoothstep(iProgress - 0.01, iProgress + 0.035, arcT));
+
+    float smokeBody = (playedMask * radialFade * 0.96 + headPlume * 0.58) * (0.26 + 1.02 * density);
+    float totalAlpha = clamp((smokeBody * 0.72 + rimScatter * 0.46 * (0.60 + 0.40 * f)) * edgeFeather, 0.0, 0.88);
+
+    // Multi-tone volumetric shading driven by the song cover palette
+    float3 baseCol = mix(iColor1, iColor2, clamp(q.y * 1.25, 0.0, 1.0));
+    float3 wispCol = mix(baseCol, iColor3, clamp(r.x * 0.80 + wisps * 0.48, 0.0, 1.0));
+    float innerGlow = clamp(rimScatter * 0.85 + pow(density, 2.0) * 0.38, 0.0, 1.0);
+    float3 finalRgb = mix(wispCol, mix(iColor3, float3(1.0), 0.30), innerGlow * 0.52);
+
+    return half4(clamp(finalRgb, 0.0, 1.0) * totalAlpha, totalAlpha);
+}
+"""
+
+private data class FallbackPuffSpec(
+    val anchor: Float,
+    val speed: Float,
+    val phase: Float,
+    val heightFactor: Float,
+    val widthFactor: Float,
+    val useSecondary: Boolean,
+)
+
+private val FALLBACK_PUFFS = listOf(
+    FallbackPuffSpec(0.08f, 0.45f, 0.3f, 0.48f, 0.55f, false),
+    FallbackPuffSpec(0.20f, 0.38f, 1.5f, 0.62f, 0.60f, true),
+    FallbackPuffSpec(0.34f, 0.52f, 2.7f, 0.70f, 0.58f, false),
+    FallbackPuffSpec(0.49f, 0.41f, 4.1f, 0.76f, 0.62f, true),
+    FallbackPuffSpec(0.64f, 0.48f, 5.2f, 0.72f, 0.58f, false),
+    FallbackPuffSpec(0.79f, 0.39f, 1.9f, 0.60f, 0.56f, true),
+    FallbackPuffSpec(0.91f, 0.46f, 3.6f, 0.50f, 0.54f, false),
+)
+
+/**
+ * Full-screen volumetric smoke rising from the played edge of [ClockDial] in the song cover's
+ * colors, spreading across the player while staying strictly outside the dial area.
+ */
+@Composable
+private fun DialSmokeBackdrop(
+    position: State<Long>,
+    durationMs: Long,
+    dialRadius: Dp,
+    dialPivotY: Dp,
+    palette: CoverSmokePalette,
+    running: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val reduce = LocalReduceMotion.current
+    var clock by remember { mutableFloatStateOf(0f) }
+    val dialMask = remember { Path() }
+    val smokeShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { RuntimeShader(VOLUMETRIC_SMOKE_AGSL) }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    LaunchedEffect(running, reduce) {
+        if (!running || reduce) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            last = now
+            clock += dt
+        }
+    }
+
+    Canvas(modifier) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
+        val dur = durationMs.coerceAtLeast(1L)
+        val frac = (position.value.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        if (frac <= 0.002f) return@Canvas
+
+        val pivot = Offset(size.width / 2f, dialPivotY.toPx())
+        val safeRadius = dialRadius.toPx().coerceAtLeast(20f) + 2.dp.toPx()
+
+        // Hard geometric cutout guaranteeing ZERO pixels enter the dial circle or below its baseline
+        dialMask.reset()
+        dialMask.addOval(
+            Rect(
+                left = pivot.x - safeRadius,
+                top = pivot.y - safeRadius,
+                right = pivot.x + safeRadius,
+                bottom = pivot.y + safeRadius,
+            ),
+        )
+        dialMask.addRect(Rect(0f, pivot.y, size.width, size.height))
+
+        clipPath(path = dialMask, clipOp = ClipOp.Difference) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && smokeShader != null) {
+                smokeShader.setFloatUniform("iResolution", size.width, size.height)
+                smokeShader.setFloatUniform("iTime", clock)
+                smokeShader.setFloatUniform("iProgress", frac)
+                smokeShader.setFloatUniform("iPivot", pivot.x, pivot.y)
+                smokeShader.setFloatUniform("iDialRadius", safeRadius)
+                smokeShader.setFloatUniform("iColor1", palette.primary.red, palette.primary.green, palette.primary.blue)
+                smokeShader.setFloatUniform("iColor2", palette.secondary.red, palette.secondary.green, palette.secondary.blue)
+                smokeShader.setFloatUniform("iColor3", palette.highlight.red, palette.highlight.green, palette.highlight.blue)
+                drawRect(brush = ShaderBrush(smokeShader), size = size)
+            } else {
+                // Smooth multi-puff Canvas fallback for Android 12 and below
+                for (puff in FALLBACK_PUFFS) {
+                    val reveal = ((frac - (puff.anchor - 0.10f)) / 0.18f).coerceIn(0f, 1f)
+                    if (reveal <= 0.004f) continue
+                    val ang = PI.toFloat() * (1f - puff.anchor)
+                    val bx = pivot.x + cos(ang) * (safeRadius + 6.dp.toPx())
+                    val by = pivot.y - sin(ang) * (safeRadius + 6.dp.toPx())
+                    val driftX = sin(clock * puff.speed + puff.phase) * 32.dp.toPx()
+                    val rise = ((clock * puff.speed * 0.25f + puff.phase) % 1f)
+                    val puffRadius = (size.height * puff.heightFactor * 0.36f).coerceAtLeast(1f)
+                    val center = Offset(bx + driftX, by - puffRadius * (0.45f + rise * 0.55f))
+                    val mainCol = if (puff.useSecondary) palette.secondary else palette.primary
+                    val peak = (0.24f * reveal * (1f - rise * 0.45f)).coerceIn(0f, 0.28f)
+                    scale(scaleX = puff.widthFactor, scaleY = 1.38f, pivot = center) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.highlight.copy(alpha = peak * 0.7f),
+                                    mainCol.copy(alpha = peak),
+                                    Color.Transparent,
+                                ),
+                                center = center,
+                                radius = puffRadius,
+                            ),
+                            radius = puffRadius,
+                            center = center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Soft cover-colored edge rim right on the OUTSIDE perimeter of the played dial arc.
+ * Strictly clipped with [ClipOp.Difference] so zero glow enters the dial interior.
+ */
+@Composable
+private fun DialOuterSmokeRim(
+    position: State<Long>,
+    durationMs: Long,
+    dialRadius: Dp,
+    dialPivotY: Dp,
+    palette: CoverSmokePalette,
+    modifier: Modifier = Modifier,
+) {
+    val dialMask = remember { Path() }
+
+    Canvas(modifier) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
+        val dur = durationMs.coerceAtLeast(1L)
+        val frac = (position.value.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        if (frac <= 0.002f) return@Canvas
+
+        val pivot = Offset(size.width / 2f, dialPivotY.toPx())
+        val safeRadius = dialRadius.toPx().coerceAtLeast(20f) + 2.dp.toPx()
+        val sweepDeg = 180f * frac
+
+        dialMask.reset()
+        dialMask.addOval(
+            Rect(
+                left = pivot.x - safeRadius,
+                top = pivot.y - safeRadius,
+                right = pivot.x + safeRadius,
+                bottom = pivot.y + safeRadius,
+            ),
+        )
+        dialMask.addRect(Rect(0f, pivot.y, size.width, size.height))
+
+        clipPath(path = dialMask, clipOp = ClipOp.Difference) {
+            val rimR = safeRadius + 3.dp.toPx()
+            val topLeft = Offset(pivot.x - rimR, pivot.y - rimR)
+            val arcSize = Size(rimR * 2f, rimR * 2f)
+
+            // Wide soft smoke-lit halo strictly outside the played dial arc
+            drawArc(
+                brush = Brush.sweepGradient(
+                    0.00f to palette.highlight.copy(alpha = 0.28f),
+                    0.50f to palette.secondary.copy(alpha = 0.24f),
+                    0.75f to palette.primary.copy(alpha = 0.34f),
+                    1.00f to palette.highlight.copy(alpha = 0.28f),
+                    center = pivot,
+                ),
+                startAngle = -180f,
+                sweepAngle = sweepDeg,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = 24.dp.toPx(), cap = StrokeCap.Round),
+            )
+
+            // Crisp luminous outer rim along the played dial edge
+            drawArc(
+                brush = Brush.sweepGradient(
+                    0.00f to palette.highlight.copy(alpha = 0.72f),
+                    0.50f to palette.secondary.copy(alpha = 0.58f),
+                    0.75f to palette.primary.copy(alpha = 0.74f),
+                    1.00f to palette.highlight.copy(alpha = 0.72f),
+                    center = pivot,
+                ),
+                startAngle = -180f,
+                sweepAngle = sweepDeg,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+            )
+
+            // Wispy glowing mist source right outside the active progress tip
+            val headAngle = PI.toFloat() * (1f - frac)
+            val headTip = Offset(
+                x = pivot.x + cos(headAngle) * (safeRadius + 5.dp.toPx()),
+                y = pivot.y - sin(headAngle) * (safeRadius + 5.dp.toPx()),
+            )
+            val orbRadius = 26.dp.toPx().coerceAtLeast(1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.75f),
+                        palette.highlight.copy(alpha = 0.45f),
+                        palette.primary.copy(alpha = 0.16f),
+                        Color.Transparent,
+                    ),
+                    center = headTip,
+                    radius = orbRadius,
+                ),
+                radius = orbRadius,
+                center = headTip,
+            )
+        }
+    }
+}
