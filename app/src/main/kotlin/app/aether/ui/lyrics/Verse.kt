@@ -55,7 +55,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,8 +75,10 @@ private const val ALTERNATE_BUBBLE_SIDES = true
 private const val ENABLE_TYPING_INDICATOR = true
 private const val ENABLE_VIBE_EMOJIS = true
 
-// Handwritten italic font family
-private val HandwrittenFontFamily = FontFamily.Cursive
+// Custom Chancery calligraphy font path inside app/src/main/assets/
+private const val CUSTOM_FONT_FOLDER = "fonts"
+private const val CUSTOM_FONT_FILE = "lyric_calligraphy.ttf"
+private const val LYRIC_FONT_SIZE_SP = 26f // Set to 32f if using Tangerine-Bold.ttf
 
 // Chat bubble palette (Purple outgoing + Dark Glass incoming)
 private val OutgoingPurpleTop = Color(0xFFA855F7)
@@ -87,6 +91,49 @@ private val OutgoingPurpleGlow = Color(0xFFA855F7)
 private val IncomingGlassTop = Color(0xFF34343A)
 private val IncomingGlassBottom = Color(0xFF1F1F24)
 
+private data class LyricTypography(
+    val fontFamily: FontFamily,
+    val fontStyle: FontStyle,
+)
+
+@Composable
+private fun rememberCalligraphyTypography(): LyricTypography {
+    val context = LocalContext.current
+    return remember(context) {
+        val hasCustomFont = runCatching {
+            context.assets.list(CUSTOM_FONT_FOLDER)?.contains(CUSTOM_FONT_FILE) == true
+        }.getOrDefault(false)
+
+        if (hasCustomFont) {
+            val assetPath = "$CUSTOM_FONT_FOLDER/$CUSTOM_FONT_FILE"
+            val customFamily = FontFamily(
+                Font(
+                    path = assetPath,
+                    assetManager = context.assets,
+                    weight = FontWeight.Normal,
+                    style = FontStyle.Normal,
+                ),
+                Font(
+                    path = assetPath,
+                    assetManager = context.assets,
+                    weight = FontWeight.Medium,
+                    style = FontStyle.Normal,
+                ),
+                Font(
+                    path = assetPath,
+                    assetManager = context.assets,
+                    weight = FontWeight.Bold,
+                    style = FontStyle.Normal,
+                ),
+            )
+            // Keep FontStyle.Normal so the calligraphy font's natural nib slant is preserved
+            LyricTypography(fontFamily = customFamily, fontStyle = FontStyle.Normal)
+        } else {
+            LyricTypography(fontFamily = FontFamily.Cursive, fontStyle = FontStyle.Italic)
+        }
+    }
+}
+
 @Composable
 fun Verse(
     lines: List<LyricsLine>,
@@ -98,6 +145,7 @@ fun Verse(
     onFollowing: (Boolean) -> Unit = {},
     latinFirst: Boolean = false,
 ) {
+    val lyricTypography = rememberCalligraphyTypography()
     val vLines = remember(lines) { VLine.of(lines) }
     val hasExplicitAlignment = remember(vLines) { vLines.any { it.alignEnd } }
     val lineEmojis = remember(vLines, glosses) { buildSongLineEmojis(vLines, glosses) }
@@ -222,6 +270,7 @@ fun Verse(
                     isPast = isPast,
                     alignRight = alignRight,
                     latinFirst = latinFirst,
+                    typography = lyricTypography,
                     onTap = {
                         posMs = vLine.timeMs
                         isFollowing = true
@@ -799,6 +848,7 @@ private fun ChatBubbleLyricRow(
     isPast: Boolean,
     alignRight: Boolean,
     latinFirst: Boolean,
+    typography: LyricTypography,
     onTap: () -> Unit,
 ) {
     val swingAngle = remember { Animatable(0f) }
@@ -997,7 +1047,7 @@ private fun ChatBubbleLyricRow(
                     indication = null,
                     onClick = onTap,
                 )
-                .padding(horizontal = 18.dp, vertical = 13.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
             Column(
                 horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
@@ -1014,6 +1064,7 @@ private fun ChatBubbleLyricRow(
                             text = gloss,
                             isLineActive = isLineActive,
                             isBackground = false,
+                            typography = typography,
                         )
                         if (emoji.isNotEmpty()) {
                             AnimatedVibeEmoji(
@@ -1024,12 +1075,16 @@ private fun ChatBubbleLyricRow(
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    SecondaryGlossText(text = vLine.text, isLineActive = isLineActive)
+                    SecondaryGlossText(
+                        text = vLine.text,
+                        isLineActive = isLineActive,
+                        typography = typography,
+                    )
                 } else {
                     if (timedWords.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(
-                                space = 6.5.dp,
+                                space = 7.dp,
                                 alignment = if (alignRight) Alignment.End else Alignment.Start,
                             ),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1044,6 +1099,7 @@ private fun ChatBubbleLyricRow(
                                     isWordActive = isWordActive,
                                     isWordSung = isWordSung,
                                     isBackground = false,
+                                    typography = typography,
                                 )
                             }
 
@@ -1067,6 +1123,7 @@ private fun ChatBubbleLyricRow(
                                 text = vLine.text,
                                 isLineActive = isLineActive,
                                 isBackground = false,
+                                typography = typography,
                             )
                             if (emoji.isNotEmpty()) {
                                 AnimatedVibeEmoji(
@@ -1084,12 +1141,17 @@ private fun ChatBubbleLyricRow(
                             text = bgVocal,
                             isLineActive = isLineActive,
                             isBackground = true,
+                            typography = typography,
                         )
                     }
 
                     if (gloss != null) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        SecondaryGlossText(text = gloss, isLineActive = isLineActive)
+                        SecondaryGlossText(
+                            text = gloss,
+                            isLineActive = isLineActive,
+                            typography = typography,
+                        )
                     }
                 }
             }
@@ -1150,7 +1212,7 @@ private fun AnimatedVibeEmoji(
     )
 }
 
-// ---------- Handwritten Italic Word & Text Composables ----------
+// ---------- Calligraphy Word & Text Composables ----------
 
 @Composable
 private fun AnimatedLyricWord(
@@ -1159,6 +1221,7 @@ private fun AnimatedLyricWord(
     isWordActive: Boolean,
     isWordSung: Boolean,
     isBackground: Boolean,
+    typography: LyricTypography,
 ) {
     val wordScale by animateFloatAsState(
         targetValue = if (isWordActive) 1.11f else 1f,
@@ -1205,6 +1268,8 @@ private fun AnimatedLyricWord(
         null
     }
 
+    val baseSize = if (isBackground) LYRIC_FONT_SIZE_SP - 6f else LYRIC_FONT_SIZE_SP
+
     BasicText(
         text = text,
         modifier = Modifier.graphicsLayer {
@@ -1214,11 +1279,11 @@ private fun AnimatedLyricWord(
         },
         style = TextStyle(
             color = textColor,
-            fontFamily = HandwrittenFontFamily,
-            fontStyle = FontStyle.Italic,
-            fontSize = if (isBackground) 18.sp else 24.sp,
-            lineHeight = if (isBackground) 24.sp else 30.sp,
-            letterSpacing = 0.4.sp,
+            fontFamily = typography.fontFamily,
+            fontStyle = typography.fontStyle,
+            fontSize = baseSize.sp,
+            lineHeight = (baseSize + 8f).sp,
+            letterSpacing = 0.3.sp,
             fontWeight = if (isWordActive || isLineActive) FontWeight.Bold else FontWeight.Medium,
             shadow = glowShadow,
         ),
@@ -1230,7 +1295,10 @@ private fun LyricPlainText(
     text: String,
     isLineActive: Boolean,
     isBackground: Boolean,
+    typography: LyricTypography,
 ) {
+    val baseSize = if (isBackground) LYRIC_FONT_SIZE_SP - 6f else LYRIC_FONT_SIZE_SP
+
     BasicText(
         text = text,
         style = TextStyle(
@@ -1240,11 +1308,11 @@ private fun LyricPlainText(
                 isLineActive -> Color.White
                 else -> Color.White.copy(alpha = 0.80f)
             },
-            fontFamily = HandwrittenFontFamily,
-            fontStyle = FontStyle.Italic,
-            fontSize = if (isBackground) 18.sp else 24.sp,
-            lineHeight = if (isBackground) 24.sp else 30.sp,
-            letterSpacing = 0.4.sp,
+            fontFamily = typography.fontFamily,
+            fontStyle = typography.fontStyle,
+            fontSize = baseSize.sp,
+            lineHeight = (baseSize + 8f).sp,
+            letterSpacing = 0.3.sp,
             fontWeight = if (isLineActive && !isBackground) FontWeight.Bold else FontWeight.Medium,
             shadow = if (isLineActive && !isBackground) {
                 Shadow(
@@ -1263,16 +1331,17 @@ private fun LyricPlainText(
 private fun SecondaryGlossText(
     text: String,
     isLineActive: Boolean,
+    typography: LyricTypography,
 ) {
     BasicText(
         text = text,
         style = TextStyle(
             color = if (isLineActive) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.48f),
-            fontFamily = HandwrittenFontFamily,
-            fontStyle = FontStyle.Italic,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
-            letterSpacing = 0.3.sp,
+            fontFamily = typography.fontFamily,
+            fontStyle = typography.fontStyle,
+            fontSize = (LYRIC_FONT_SIZE_SP - 9f).coerceAtLeast(15f).sp,
+            lineHeight = (LYRIC_FONT_SIZE_SP - 3f).coerceAtLeast(21f).sp,
+            letterSpacing = 0.25.sp,
             fontWeight = FontWeight.Normal,
         ),
     )
